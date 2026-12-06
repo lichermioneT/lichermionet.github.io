@@ -8,6 +8,7 @@ tags:
 type: page
 comments: false
 order: 3
+permalink: "2026/08/24/leetcode滑动窗口/"
 ---
 
 ## 209.长度最小的子数组

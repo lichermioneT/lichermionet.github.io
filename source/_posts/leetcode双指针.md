@@ -8,6 +8,7 @@ tags:
 type: page
 comments: false
 order: 2
+permalink: "2026/08/24/leetcode双指针/"
 ---
 
 ## 283.移动零

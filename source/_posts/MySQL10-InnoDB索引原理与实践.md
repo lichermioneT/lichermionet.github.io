@@ -10,6 +10,7 @@ tags:
   - InnoDB
   - EXPLAIN
 order: 10
+permalink: "2026/08/21/MySQL10-InnoDB索引原理与实践/"
 ---
 
 索引用额外空间与写入维护成本换取检索速度。理解 MySQL 索引不能停留在 `CREATE INDEX`：还要知道数据页、B+ 树、聚簇索引、回表、覆盖索引、最左前缀和执行计划之间的关系。

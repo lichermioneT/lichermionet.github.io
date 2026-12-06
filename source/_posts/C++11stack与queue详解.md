@@ -13,6 +13,9 @@ tags:
   - 容器适配器
 order: 11
 
+permalink: "2026/08/15/C++11stack与queue详解/"
+legacy_paths:
+  - "2026/08/15/C++stack与queue详解/"
 ---
 
 # 1.stack

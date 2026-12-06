@@ -14,6 +14,7 @@ tags:
   - 动静态库
 comments: false
 order: 6
+permalink: "2026/07/29/Linux基础IO/"
 ---
 
 Linux 的 I/O 学习可以沿着一条清晰的路径展开：

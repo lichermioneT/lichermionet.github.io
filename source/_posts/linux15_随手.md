@@ -5,6 +5,7 @@ categories:
   - Linux
 tags:
 order: 16
+permalink: "2026/10/16/linux15_随手/"
 ---
 
 # 1 C++ 代码的四个编译步骤

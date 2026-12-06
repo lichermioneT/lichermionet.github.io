@@ -8,6 +8,9 @@ tags:
 type: page
 comments: false
 order: 5
+permalink: "2026/08/24/leetcode动态规划算法/"
+legacy_paths:
+  - "2026/08/24/动态规划算法/"
 ---
 
 ## 1137.第 N个泰波那契数

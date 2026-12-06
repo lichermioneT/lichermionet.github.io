@@ -11,6 +11,7 @@ tags:
   - scanf
   - printf
 order: 2
+permalink: "2026/07/30/C语言数据类型和变量/"
 ---
 
 ## 前言

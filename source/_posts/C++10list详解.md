@@ -11,6 +11,9 @@ tags:
   - 迭代器
   - 迭代器失效
 order: 10 
+permalink: "2026/08/15/C++10list详解/"
+legacy_paths:
+  - "2026/08/15/C++list详解/"
 ---
 
 # 1.list的基本使用

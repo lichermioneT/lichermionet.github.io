@@ -12,6 +12,9 @@ tags:
   - Ubuntu
   - CentOS
 order: 1
+permalink: "2026/08/20/Linux1环境搭建与SSH远程开发/"
+legacy_paths:
+  - "2026/08/20/Linux环境搭建与SSH远程开发/"
 ---
 
 **step1:新建会话**

@@ -11,6 +11,9 @@ tags:
   - AVL树
   - 红黑树
 order: 17
+permalink: "2026/07/30/C++17map和set/"
+legacy_paths:
+  - "2026/07/30/map和set/"
 ---
 
 # 1. 关联式容器

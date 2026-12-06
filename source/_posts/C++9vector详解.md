@@ -11,6 +11,9 @@ tags:
   - 迭代器失效
   - 内存管理
 order: 9 
+permalink: "2026/08/15/C++9vector详解/"
+legacy_paths:
+  - "2026/08/15/C++vector详解/"
 ---
 
 # 1.vector的使用

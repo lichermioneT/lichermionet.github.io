@@ -11,6 +11,9 @@ tags:
   - 深拷贝
   - 迭代器
 order: 8 
+permalink: "2026/08/15/C++8string类详解/"
+legacy_paths:
+  - "2026/08/15/C++string类详解/"
 ---
 
 # 1. 为什么学习string类？

@@ -8,6 +8,7 @@ tags:
 type: page
 comments: false
 order: 4
+permalink: "2026/08/24/leetcode二分/"
 ---
 
 ## 704.二分查找

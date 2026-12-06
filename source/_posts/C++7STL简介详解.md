@@ -12,6 +12,9 @@ tags:
   - 泛型编程
 order: 7
 
+permalink: "2026/08/15/C++7STL简介详解/"
+legacy_paths:
+  - "2026/08/15/C++STL简介详解/"
 ---
 
 # 1. 什么是STL

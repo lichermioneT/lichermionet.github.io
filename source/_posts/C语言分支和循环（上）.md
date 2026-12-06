@@ -12,6 +12,7 @@ tags:
   - do-while
   - 流程控制
 order: 3
+permalink: "2026/07/31/C语言分支和循环（上）/"
 ---
 
 ## 前言
