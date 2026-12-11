@@ -98,7 +98,7 @@ int main()
 	auto it = str1.begin();
 	for (int i = 0; i < str1.size(); ++i)
 	{
-		cout << *(it + i) << " ";
+		cout << *(it + i) << " ";  // 随机迭代器
 	}
 	cout << endl;
 
@@ -181,6 +181,12 @@ int main()
 }
 ```
 
+### 迭代器总结
+
+**正向 const正向   反向 const反向  随机 + 连续**
+
+
+
 ## 2.3字符串转换数字
 
 ```c++
@@ -234,7 +240,7 @@ int main()
 {
 	string str("lichermionex");
 
-	str.reserve(120); // 预定空间
+	str.reserve(120); // 预定至少120个空间
 
 	for (int i = 0; i < 100; ++i)
 	{

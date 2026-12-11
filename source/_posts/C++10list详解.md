@@ -20,6 +20,8 @@ legacy_paths:
 
 **list不支持 []**
 
+## 1.1 构造函数
+
 ```c++
 #include <iostream>
 #include <list>
@@ -60,6 +62,8 @@ int main()
 	return 0;
 }
 ```
+
+## 1.2插入数据
 
 ```c++
 #include <iostream>
@@ -112,7 +116,6 @@ int main()
 		cout << e << " ";
 	}
 	cout << endl;
-
 
 	return 0;
 }
@@ -267,8 +270,6 @@ int main()
 	return 0;
 }
 ```
-
-
 
 # 2.模拟实现
 

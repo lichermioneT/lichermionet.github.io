@@ -119,6 +119,30 @@ int main()
 }
 ```
 
+**随机迭代器**
+
+```c++
+#include <iostream>
+#include <vector>
+using namespace std;
+
+int main()
+{
+	vector<int> v{ 1,2,3,5,6 };
+	auto it = v.begin();
+	for (int i = 0; i < v.size(); ++i)
+	{
+		cout << *(it + i) << endl;
+	}
+
+	return 0;
+}
+```
+
+### 迭代器总结
+
+**正向 const正向  反向 const反向  随机+连续**
+
 
 
 ## 1.3空间
