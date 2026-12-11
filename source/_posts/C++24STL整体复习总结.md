@@ -88,7 +88,93 @@ int main()
 }
 ```
 
+```c++
+#include <iostream>
+#include <vector>
+#include <string>
+#include <algorithm>
+using namespace std;
 
+int main()
+{
+	vector<int> v{ 1,2,4,5,5,6,7 };
+	string str{ "lichermionex" };
+	reverse(v.begin(), v.end()); // 必须是双向迭代器
+
+	sort(v.begin(), v.end()); // 随机迭代器
+
+	// 去重算法set容器就行了
+
+
+	return 0;
+}
+```
+
+```c++
+#include <iostream>
+#include <vector>
+#include <string>
+#include <algorithm>
+#include <functional>
+using namespace std;
+
+int main()
+{
+	// 全排列算法--双向迭代器和数据有序
+	vector<int> v{ 1,2,3,4,5,6 };
+	sort(v.begin(), v.end(), greater<int>());
+	sort(v.begin(), v.end());
+
+	do {
+		for (const auto& e : v)
+		{
+			cout << e << " ";
+		}
+		cout << endl;
+	} while (next_permutation(v.begin(), v.end()));
+
+
+	return 0;
+}
+```
+
+## 2.3 迭代器
+
+**迭代器是一种设计模式，让用户通过特定的接口访问容器的数据，不需要了解容器内部的底层数据结构。 C++中迭代器本质：是一个指针，让该指针按照具体的结构去操作容器中的数据。**
+
+**数组的指针也可以看做随机迭代器，因为他们具备相同的功能。 string/vector的迭代器 也是随机迭代器。**
+
+# 2.4 适配器
+
+**适配器：又接着配接器，是一种设计模式，简单的说：需要的东西就在眼前，但是由于接口不对而无法使 用，需要对其接口进行转化以方便使用。即：将一个类的接口转换成用户希望的另一个类的接口，使原本接 口不兼容的类可以一起工作。**
+
+**stack、queue默认是对deque封装而来的，当然也可以用vector和list去适配。**
+
+**priority_queue也是vector的适配， 不过是vector上面使用堆算法。**
+
+# 2.5 仿函数
+
+**仿函数：一种具有函数特征的对象，调用者可以像函数一样使用该对象 ，为了能够“行为类似函数”，该对象 所在类必须自定义函数调用运算符operator()，重载该运算符后，就可在仿函数对象的后面加上一对小括号，以此调用仿函数所定义的operator()操作，就其行为而言，“仿函数”一次更切贴。 **
+
+**priority_queue: 仿函数控制大小堆。**
+
+**map/set: 仿函数控制key比较大小**
+
+**unordered_map/ unordered_set 仿函数控制key转换成整型，进行映射。**
+
+**set：仿函数控制数据比较大小，控制是升序还是降序。**
+
+**仿函数能做的事情，函数指针也可以  lambda表达式也可以。**
+
+# 2.6 空间配置器
+
+# 3. STL框架
+
+
+
+![image-20261211101920271](../picture/image-20261211101920271.png)
+
+![image-20261211101944628](../picture/image-20261211101944628.png)
 
 
 
