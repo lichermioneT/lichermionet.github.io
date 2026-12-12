@@ -176,3 +176,177 @@ mkdir ==  make directory,创建一个新的目录
 mkdir dir 创建一个空目录
 mkdir -p a/b/c/d 递归创建一个目录
 所以记住：mkdir -p = make directory with parents（创建目录及其父目录）！**
+
+**rmdir指令
+rmdir == remove directory 删除目录。基本很少用的。**
+
+### 总结
+
+```
+应用软件
+操作系统:是一款软件，管理软件硬件。
+驱动设备
+硬件
+
+基本指令是在做什么事情？就是window的基本操作。
+图形化界面 == 命令行。
+
+文件 == 文件属性 + 文件内容属性。
+学习操作文件的方法：
+操作文件内容
+操作文件属性
+
+普通文件和目录文件。
+隐藏文件和隐藏目录。ls a显示。
+路径分割符号
+
+whoami
+家目录、根目录、热点目录、上级目录。
+/home/xxx
+/root
+
+相对路径、绝对路径。
+
+touch创建一个普通文件。
+三个时间。
+访问时间
+修改时间
+改变时间
+
+mkdir -p a/b/c/d
+parent：创建带父目录的目录
+```
+
+
+
+## 2.7 rm 指令
+
+**rmdir  只能删除空文件夹**
+
+**rm     -r(recursive)            递归删除文件
+rm     -f(force)                    强制删除不提示信息
+rm    -i(interactive)           交互式的删除文件，需要确认下一删除。**
+
+**rm 默认删除普通文件，删除目录需要带参数。**
+
+
+
+## 2.8 man指令
+
+**sudo  yum install -y man-pages**
+
+![image-20261212184850411](../picture/image-20261212184850411.png)
+
+**f 就是 front往前  b 就是 back往回   q退出。Enter回车就是一行一行出现。空格翻页。**
+
+
+
+## 2.9 cp指令
+
+**cp指令**
+**copy == cp**
+**cp -r(recursive)递归拷贝目录的内容： 注意目录内容需要递归拷贝。**
+**cp -i(interactivate)交互式拷贝**
+**cp -f(force)**
+
+**cp指令天生不递归**
+
+**cp指令天生不递归**
+
+## 2.10 mv指令
+
+**mv指令**
+**move == mv 移动剪切指令**
+**mv file1 file2原地move就是rename**
+**mv dir1 dir2: move移动文件夹不需要携带 r   dir1 到 dir2里面**
+**mv file1 file2:改名**
+**mv指令天生就是递归的操作**
+**mv指令天生就是递归的操作**
+**mv指令天生就是递归的操作**
+
+
+
+## 2.11 cat
+
+**tac指令:反过来显示文件的内容。**
+**cat指令:正序来显示文件的内容。**
+**cat -n file.txt   带行号显示**
+**concatenate（连接） == cat**
+
+
+
+## 2.12 more指令
+
+​	**more -n  file  显示文件需要 f b 进行查看。**
+
+## 2.13less指令
+
+​	**也是查看大文件。**
+
+​	**大型代码  日志文件 大文件。**
+
+
+
+## 2.14 tail 和 head
+
+**tail -n 尾部几行   head -n 前部几行**
+
+**tail -n:显示文件的最后n行**
+**head -n:显示文件的最前n行**
+
+**tail file：默认后面十行**
+**head file:默认后面十行**
+
+**// 先显示0-1010,然后从1010返回显示十行**
+**head -1010 file5 | tail -10**
+**管道命令符号|**
+**进程通信和原理，特地讲管道的实现原理和编码**
+
+**head -1000 file | tail -10**
+**1.head -1000 file:默认往显示器打印数据**
+**2.|写到管道里面**
+**3.tail -10从管道里面拿数据**
+
+**程序会默认打开三个文件流  linux指令也是程序。**
+**extern FILE*  stdin  标准输入 键盘**
+**extern FILE*  stdout 标准输出 显示器**
+**extern FILE*  stderr 标准错误 显示器**
+**Linux下一切皆文件, 键盘显示器也是文件**
+
+```c
+#include <stdio.h>
+#include <ctype.h>
+
+int main()
+{
+  int c = 0;
+  while((c = fgetc(stdin)) != EOF)
+  {
+    c = toupper(c);
+    fputc(c, stdout);
+  }
+
+  return 0;
+}
+```
+
+
+
+## 2.15 date
+
+**date +%Y%m%D-%H-%M-%S**
+
+**date +%s**
+
+![image-20261212195318491](../picture/image-20261212195318491.png)
+
+**date +%Y-%m-%d-%H-%M-%S  -d@1797076457**
+
+## 2.16cal
+
+**cal**
+**calendar==cal**
+**cal -3**
+**cal -y**
+**cal -j**
+**时间的重要性**
