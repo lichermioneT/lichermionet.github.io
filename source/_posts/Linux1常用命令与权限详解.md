@@ -334,7 +334,7 @@ int main()
 
 ## 2.15 date
 
-**date +%Y%m%D-%H-%M-%S**
+**date +%Y%m%d-%H-%M-%S**
 
 **date +%s**
 
@@ -555,37 +555,109 @@ super user do == sudo
 
 **人：约束的是某些角色。**
 **文件的角色**
-**owner:拥有者**
-**group:所属组**
-**other:其它人**
+**owner:拥有者 u  只能是一个人**
+**group:所属组 g 一个组**
+**other:其它人 o 剩下的就是其他人**
+
+**all： u g o**
+
 **为什么会存在所属组呢？**
 	**方便管理**
 
 ![image-20261213140216241](../picture/image-20261213140216241.png)
 
 **目录的属性**
+
 **r:read，能够看到目录文件的内容**
 **w:write，能够在文件里面写，创建文件**
 **x:execute，能够进入文件里面**
 
+**目录文件一般是 r-x配合。**
+
+**文件的属性**
+
+**r:read，能够看文件的内容**
+**w:write，能够在文件里面写**
+**x:execute，能够执行文件**
+
 
 
 **文件 == 文件内容 + 文件属性**
-**linux不靠文件的后缀名区文件类型。如果要使用仅仅给用户一个提示，本质后缀名就是文件名的一部分o**
+**linux不靠文件的后缀名区文件类型。如果要使用仅仅给用户一个提示，本质后缀名就是文件名的一部分o，linux不去，并不代表软件不进行区分。例如gcc需要**
 **通过ll指令第一个字符区分文件类型**
 **-：普通文件（源代码，库文件 ，可执行程序 ，文档压缩包)**
-**d:目录文件**
-**c:字符设备文件--->键盘，显示器。**
-**b:块设备---->磁盘文件**
-**l:链接文件--->快捷方式**
-**p:管道文件--->**
-**s:文件。。**
+**d:  目录文件**
+**c:   字符设备文件--->键盘，显示器。**
+**b:  块设备---->磁盘文件**
+**l:  链接文件--->快捷方式**
+**p:  管道文件--->  进程间通信方式**
+**s:  socket文件**
 
 ![image-20261213135741994](../picture/image-20261213135741994.png)
 
+```shell
+chmod u+r test.txt
+chmod u+w test.txt
+chmod u+x test.txt
+chmod u-r test.txt
+chmod u-w test.txt
+chmod u-x test.txt
+
+chmod g+rwx test.txt
+chmod g-rwx test.txt
+
+chmod o+rwx test.txt
+chmod o-rwx test.txt
+
+chmod u+rw, g-rw, o+rx test.txt
+
+chmod a-r test.txt
+chmod a+x test.txt
+
+// chmod换成chgrp
+chown lic test.txt // 一般需要root
+chgrp lic test.txt // // 一般需要root
+chown lic:lic test.txt
+// rwx 421
+chmod 777 test.txt
+```
+
+**剩下的就是其它人了**
 
 
 
+**file**
+**file用来辨识文件的**
+
+**为什么要有权限呢？**
+**权限的存在方便我们进行安全管理的。**
+
+**为什么我们创建的文件和目录的权限使我们看到的样子？**
+**linux的规定目录的起始权限是777**
+**linux的规定文件的起始权限是666**
+**umask 0022**
+**凡是在umask出现的权限都必须在起始权限里面去掉。**
+
+![image-20261213154732091](../picture/image-20261213154732091.png)
+
+**基本上目录有r就有x权限**
+**目录的**
+**r:能够看到文件的东西**
+**w:能够在目录里面创建东西**
+**x:能够进入目录**
+
+**能够进入能够看**
+
+**基本文件**
+**r:less, more, less**
+**w: echo , >**
+**x: python脚本， shell脚本**
+
+**目录文件**
+**r:ls**
+**w:能够在文件里面创建或者删除文件**
+**x:cd 能够进去**
 
 
 
+## 4.1 粘滞位
