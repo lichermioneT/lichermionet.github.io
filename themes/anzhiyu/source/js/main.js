@@ -1746,7 +1746,6 @@ document.addEventListener("DOMContentLoaded", function () {
     addDarkModeEventListener("sidebar", ".darkmode_switchbutton");
 
     clickFnOfSubMenu();
-    GLOBAL_CONFIG.islazyload && lazyloadImg();
     GLOBAL_CONFIG.copyright !== undefined && addCopyright();
     GLOBAL_CONFIG.navMusic && listenNavMusicPause();
     if (GLOBAL_CONFIG.shortcutKey && document.getElementById("consoleKeyboard")) {
@@ -1850,6 +1849,8 @@ document.addEventListener("DOMContentLoaded", function () {
     }, 200);
   };
 
+  // Start image loading before optional lightbox and other third-party plugins.
+  GLOBAL_CONFIG.islazyload && lazyloadImg();
   initRightMenu();
   refreshFn();
   unRefreshFn();

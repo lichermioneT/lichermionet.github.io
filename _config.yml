@@ -96,7 +96,7 @@ feed:
   path: atom.xml 
   limit: 20 
   content: true 
-root:
+root: /
 
 # 分类页：按文章编号排序
 category_generator:

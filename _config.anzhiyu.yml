@@ -543,6 +543,8 @@ CDN:
   third_party_provider: cbd
   version: true
   custom_format:
+  option:
+    lazyload: /js/vendor/lazyload.iife.min.js
 
 # 未配置的主题默认功能显式关闭，避免示例内容和第三方请求进入页面。
 site_verification:
