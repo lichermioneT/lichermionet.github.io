@@ -442,6 +442,56 @@ int main()
 }
 ```
 
+## 进度条
+
+```c++
+#pragma once  
+
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define NUM 101
+#define STYLE '#'
+extern void Proncess(); 
+```
+
+```c++
+#include "process.h"
+   
+void Proncess()
+{
+  int cnt = 0;
+  char bar[NUM];
+  memset(bar, '\0', sizeof(bar)); // 这里面全部设置为 \0
+  const char* cursor = "|/-\\"; // 旋转光标符号
+
+  while(cnt <= 100)
+  {
+    printf("[%-100s][%-3d%%][%c] \r", bar, cnt, cursor[cnt % 5]);
+    fflush(stdout);
+    bar[cnt] = STYLE;
+    cnt++;
+    // sleep(1);
+    usleep(50000);
+  }
+
+  printf("\n");
+}
+```
+
+```c++
+#include "process.h"
+
+int main()
+{
+  Proncess(); 
+  return 0;
+}
+```
+
+
+
 
 
 # 6.git 
