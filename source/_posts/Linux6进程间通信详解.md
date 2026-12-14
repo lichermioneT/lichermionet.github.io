@@ -14,513 +14,1499 @@ order: 7
 permalink: "2026/08/20/Linux进程间通信详解/"
 ---
 
-进程具有独立的虚拟地址空间，一个进程通常不能直接访问另一个进程的变量。为了让多个进程交换数据、同步状态或传递事件，操作系统提供了进程间通信机制，即 IPC（Inter-Process Communication）。
+# BIT.6_进程间通信.pdf
 
-本文从匿名管道开始，依次介绍命名管道、System V 共享内存、消息队列和信号量，并给出可以直接编译运行的示例。
+## **复习**
 
-<!-- more -->
+**动静态库**
 
-## 一、为什么需要进程间通信
+**复习**
 
-进程间通信常见目标如下：
 
-1. **数据传输**：一个进程将数据交给另一个进程。
-2. **资源共享**：多个进程访问同一份数据或设备。
-3. **事件通知**：某个进程发生状态变化后通知其他进程。
-4. **进程控制**：一个进程启动、停止或监控另一个进程。
-5. **模块解耦**：把大型程序拆分为多个相互协作的进程。
 
-常见 IPC 机制可以这样比较：
+## 目的
 
-| 机制 | 数据形态 | 是否适合无亲缘进程 | 是否自带同步 | 典型特点 |
-| --- | --- | --- | --- | --- |
-| 匿名管道 | 字节流 | 通常不适合 | 内核保证单次读写的基本并发语义 | 简单，常用于父子进程 |
-| FIFO | 字节流 | 适合 | 与管道类似 | 通过文件名连接无亲缘进程 |
-| 消息队列 | 有边界的消息 | 适合 | 内核管理队列 | 可按消息类型收发 |
-| 共享内存 | 共享字节区域 | 适合 | **不自带** | 数据少一次内核中转，速度快 |
-| 信号量 | 计数器 | 适合 | 本身就是同步工具 | 不用于传输大块业务数据 |
-| Unix 域套接字 | 字节流或数据报 | 适合 | 由应用设计 | 本机客户端/服务器通信常用 |
+![image-20260428200049411](../picture/image-20260428200049411.png)
 
-## 二、匿名管道
+```
+1. pipe 管道
+2. FIFO 命名管道
+3. signal 信号
+4. System V 消息队列
+5. System V 共享内存
+6. System V 信号量
+7. mmap
+8. socket
+9. epoll + eventfd
+```
 
-### 2.1 管道的本质
 
-管道是内核维护的一段缓冲区。进程通过两个文件描述符访问它：
 
-- `fd[0]`：读端；
-- `fd[1]`：写端。
+## 1进程间通信介绍
 
-创建接口如下：
+**1.什么是通信**
+  **进程具有独立性的！独立的，PCB，进程地址空间，页表。**
+  **通信的成本一定不定**
 
-```c
+  **通信的目的**
+  **1.数据传输**
+  **2.数据共享**
+  **3.事件通知**
+  **4.进程控制**
+
+**2.为什么要有通信？**
+  **有时候我们是需要多进程协同的！cat file | grep 'hello'** 
+  **完成业务**
+
+**3.怎么办？**
+  **POSIX:让通信过程可以跨主机。**
+  **SYSTEM V:聚焦在本地通信。 共享内存**
+
+**管道-基于文件系统。匿名管道，命名管道。**
+
+**通信的成本一定不定,该如何理解通信的本质？**
+**进程具有独立性！！！！**
+**OS需要直接或者间接给通信双方的进程提供“内存空间”**
+**通信的双方，必须看到一份公共的资源！**
+  **不同的通信种类---本质就是：上面所说的资源，是OS的哪一个模块。**
+**1.你需要先让不同的进程看到同一份资源(其实学习的是这个)**
+**2.通信**
+
+![image-20251124095822878](../picture/image-20251124095822878.png)
+
+
+
+## 2匿名管道
+
+### 同一份资源
+
+**子进程继承父进程的文件 **
+
+**task_struct{}  struct files_struct  --struct file 1file的操作方法，2file属于自己的内核缓冲区！**
+**tast_struct{}  struct files_struct**
+**看到了同一份文件系统资源**
+**就是管道文件**
+**管道就是内存级别文件**
+
+**这个文件必须是第三方提供的**
+
+**这份职资源是OS提供的**
+
+**fork子进程看到同一份资源**
+
+**文件需要进行拷贝的，struct files_struct需要进行拷贝的，进程打开文件，进程属性有文件属性的。**
+
+![image-20251124100813288](../picture/image-20251124100813288.png)
+
+![image-20260428202200027](../picture/image-20260428202200027.png)
+
+**1.不是磁盘文件的。太慢了，没有必要的。**
+
+**2.内存级别文件的。**
+
+
+
+### 匿名管道原理
+
+**匿名管道通信**
+
+**分别以读和写打开文件**
+
+**父进程读写打开管道文件!  让子进程进程读写，方便后续的操作**
+
+**一般管道只能用来单向数据通信！**
+
+**匿名管道只能用来父子进程间通信**
+
+![image-20251124103737149](../picture/image-20251124103737149.png)
+
+
+
+![image-20251124105127508](../picture/image-20251124105127508.png)
+
+**1.父进程创建**
+
+**2.各自关闭，建议关闭的**
+
+**3.通信**
+
+### pipe接口
+
+```
+int pipe(int pipefd[2]); // int pipefd[2]输出型参数
+
+```
+
+```c++
+#include <iostream>
+#include <cstring>
 #include <unistd.h>
+using namespace std;
 
-int pipe(int pipefd[2]);
+int main()
+{
+  int fds[2];
+  int n = pipe(fds);
+  if(n == -1)
+  {
+    cerr<< "pipe:" << strerror(errno) <<endl;
+    return 1;
+  }
+
+  cout<< fds[0] << endl; // read 
+  cout<< fds[1] << endl; // write
+
+  return 0;
+}
+
 ```
 
-成功返回 `0`，失败返回 `-1` 并设置 `errno`。
 
-管道遵循“Linux 一切皆文件”的接口思想，可以使用 `read`、`write` 和 `close` 操作，但它不是磁盘文件，也不能使用 `lseek` 随意定位。
 
-### 2.2 为什么常在 `fork` 前创建管道
 
-`fork` 会复制父进程的文件描述符表，因此在 `fork` 前创建管道，父子进程就能持有指向同一个内核管道对象的描述符。
 
-```text
-父进程创建 pipe
-        |
-      fork
-     /    \
-父进程    子进程
-fd[0/1]  fd[0/1]
-     \    /
-      同一管道
+### 管道code
+
+**创建管道文件**
+
+```c++
+  #include <iostream>    
+  #include <cassert>    
+  #include <unistd.h>    
+  using namespace std;    
+      
+  int main()    
+  {    
+      
+    int fds[2];    
+    int n = pipe(fds);    
+    assert(n == 0);    
+      
+    cout<< fds[0] <<endl; // 读取    
+    cout<< fds[1] <<endl; // 写入    
+                                                                                                                   
+    return 0;    
+  } 
 ```
 
-通信时应关闭不需要的一端。例如“父写子读”：
 
-- 父进程关闭 `fd[0]`；
-- 子进程关闭 `fd[1]`。
 
-如果某个进程忘记关闭不使用的写端，读进程可能一直等不到 EOF。
+**匿名管道**
 
-### 2.3 父进程向子进程发送数据
+```c++
+#include <iostream>    
+#include <cstring>    
+#include <string>    
+#include <cassert>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/wait.h>    
+#include <unistd.h>    
+using namespace std;    
+    
+int main()    
+{    
+    
+  int fds[2];    
+  int n = pipe(fds);    
+  assert(n == 0);    
+    
+  pid_t id = fork();                                                                                                                              
+  assert(id >= 0);    
+  if(id == 0)    
+  {    
+    close(fds[0]);    
+    
+    const char* s = "我是子进程，正在给你发消息";    
+    int cnt = 0;    
+    while(true)    
+    {    
+      char buffer[1024];    
+      snprintf(buffer, sizeof(buffer), "child->parent say: %s[%d][%d]", s, cnt++, getpid());    
+      write(fds[1], buffer, strlen(buffer));    
+      sleep(1);    
+    }    
+    
+    close(fds[1]);    
+    exit(0);    
+  }    
+    
+  close(fds[1]);    
 
-```c
-#define _POSIX_C_SOURCE 200809L
+  while(true)    
+  {
+    char buffer[1024];
+    ssize_t s = read(fds[0], buffer, sizeof(buffer) - 1);
+    if(s > 0) buffer[s] = 0;
+    cout<< buffer <<endl;;
+    // 父进程没有sleep
+  }
 
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+  n = waitpid(id ,nullptr, 0);
+  assert(n == id);
+
+  close(fds[0]);
+  return 0;
+}
+
+```
+
+
+
+**写的慢， 读端阻塞等待**
+
+```c++
+#include <iostream>
+#include <cstring>
+#include <string>
+#include <cassert>
+#include <unistd.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+using namespace std;
 
-static void die(const char *message)
+int main()
 {
-    perror(message);
-    exit(EXIT_FAILURE);
+  
+  int fds[2];    
+  int n = pipe(fds);    
+  assert(n == 0);    
+    
+  pid_t id = fork();    
+  assert(id >= 0);    
+  if(id == 0)    
+  {    
+    close(fds[0]);    
+    
+    const char* s = "我是子进程，正在给你发消息";    
+    int cnt = 0;    
+    while(true)    
+    {    
+      char buffer[1024];    
+      snprintf(buffer, sizeof(buffer), "child->parent say: %s[%d][%d]", s, cnt++, getpid());    
+      write(fds[1], buffer, strlen(buffer));    
+      sleep(10);                                                                                                                                  
+    }    
+                   
+    close(fds[1]);    
+    exit(0);          
+  }                   
+                
+  close(fds[1]);    
+  while(true)      
+ {
+    char buffer[1024];
+    cout<< "aaaaaaaaaaaaaaaaaaaaaaaaaaa" <<endl;
+    ssize_t s = read(fds[0], buffer, sizeof(buffer) - 1);
+    cout<< "bbbbbbbbbbbbbbbbbbbbbbbbbbb" <<endl;
+    if(s > 0) buffer[s] = 0;
+    cout<< buffer <<endl;;
+  }
+
+  n = waitpid(id ,nullptr, 0);
+  assert(n == id);
+
+  close(fds[0]);
+  return 0;
 }
 
-static void write_all(int fd, const void *buffer, size_t length)
+```
+
+
+
+**写的快 ，读的慢**
+
+```c++
+#include <iostream>    
+#include <cstring>    
+#include <string>    
+#include <cassert>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/wait.h>    
+#include <unistd.h>    
+using namespace std;    
+    
+int main()    
+{    
+      
+  int fds[2];    
+  int n = pipe(fds);    
+  assert(n == 0);    
+    
+  pid_t id = fork();    
+  assert(id >= 0);    
+  if(id == 0)    
+  {    
+    close(fds[0]);    
+    
+    const char* s = "我是子进程，正在给你发消息";    
+    int cnt = 0;    
+    while(true)    
+    {    
+      char buffer[1024];    
+      snprintf(buffer, sizeof(buffer), "child->parent say: %s[%d][%d]", s, cnt++, getpid());    
+      write(fds[1], buffer, strlen(buffer));    
+      cout<< "cnt:" << cnt <<endl;    
+    }    
+    
+    close(fds[1]);                                                                                                                                
+    exit(0);    
+  }    
+    
+  close(fds[1]);    
+  while(true)    
+  {
+    char buffer[1024];
+    ssize_t s = read(fds[0], buffer, sizeof(buffer) - 1);
+    if(s > 0) buffer[s] = 0;
+    cout<< buffer <<endl;;
+    sleep(3);
+  }
+
+  n = waitpid(id ,nullptr, 0);
+  assert(n == id);
+
+  close(fds[0]);
+  return 0;
+}
+
+```
+
+
+
+**写关闭，读到零**
+
+```c++
+#include <iostream>    
+#include <cstring>    
+#include <string>    
+#include <cassert>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/wait.h>    
+#include <unistd.h>    
+using namespace std;    
+    
+int main()    
+{    
+      
+  int fds[2];    
+  int n = pipe(fds);    
+  assert(n == 0);    
+      
+  pid_t id = fork();    
+  assert(id >= 0);    
+  if(id == 0)    
+  {    
+    close(fds[0]);    
+    
+    const char* s = "我是子进程，正在给你发消息";    
+    int cnt = 0;    
+    while(true)    
+    {    
+      char buffer[1024];    
+      snprintf(buffer, sizeof(buffer), "child->parent say: %s[%d][%d]", s, cnt++, getpid());    
+      write(fds[1], buffer, strlen(buffer));    
+      cout<< "cnt:" << cnt <<endl;    
+      break;    
+    }    
+                                                                                                                                                  
+    close(fds[1]);    
+    exit(0);    
+  }    
+    
+  close(fds[1]);  
+   while(true)
+  {
+    char buffer[1024];
+    ssize_t s = read(fds[0], buffer, sizeof(buffer) - 1);
+    if(s > 0) 
+    {
+      buffer[s] = 0;
+      cout<< buffer <<endl;;
+    }
+    else if(s == 0)
+    {
+      cout<< "s:" << s <<endl;
+      break;
+    }
+  }
+
+  n = waitpid(id ,nullptr, 0);
+  assert(n == id);
+
+  close(fds[0]);
+  return 0;
+}
+
+```
+
+
+
+```c++
+#include <iostream>    
+#include <cstring>    
+#include <string>    
+#include <cassert>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/wait.h>    
+#include <unistd.h>    
+using namespace std;    
+    
+int main()    
+{    
+    
+  int fds[2];    
+  int n = pipe(fds);    
+  assert(n == 0);    
+    
+  pid_t id = fork();    
+  assert(id >= 0);    
+  if(id == 0)    
+  {    
+    close(fds[0]);    
+    
+    const char* s = "我是子进程，正在给你发消息";    
+    int cnt = 0;    
+    while(true)    
+    {    
+      char buffer[1024];    
+      snprintf(buffer, sizeof(buffer), "child->parent say: %s[%d][%d]", s, cnt++, getpid());    
+      write(fds[1], buffer, strlen(buffer));    
+      cout<< "cnt:" << cnt <<endl;    
+    }                                                                                                                                             
+    
+    close(fds[1]);    
+    exit(10);    
+  }    
+    
+  while(true)  
+    {                                                                                                                                               
+    char buffer[1024];
+    ssize_t s = read(fds[0], buffer, sizeof(buffer) - 1);
+    if(s > 0) 
+    {
+      buffer[s] = 0;
+      cout<< buffer <<endl;;
+    }
+    else if(s == 0)
+    {
+      cout<< "s:" << s <<endl;
+      break;
+    }
+    break;
+  }
+
+  close(fds[0]); // 父进程关闭读端
+  cout<< "读端关闭" <<endl;
+  
+  int status = 0;
+  n = waitpid(id , &status, 0);
+  assert(n == id);
+  
+  if(WIFEXITED(status))
+    cout<< "子进程正常退出。退出状态：%d:" << WEXITSTATUS(status) <<endl;
+
+  if(WIFSIGNALED(status))
+    cout<< "子进程信号终止，信号编号：%d:" << WTERMSIG(status) <<endl;
+
+
+  close(fds[0]);
+  return 0;
+}
+
+```
+
+
+
+### 管道的特点
+
+![image-20260429135440956](../picture/image-20260429135440956.png)
+
+**a.匿名管道                                                                                                                                        
+  1.父子进程间通信     
+  2.子父进程间通信    
+1.读慢，写快    
+2.读快，写慢    
+3.写关闭，读到零    
+4.读关闭，写？ OS会终止写段，会给写进程发送信号来终止写段！**
+
+
+
+**管道的特点**
+
+**管道的特征    
+1.管道的生命周期：就是进程的生命周期    
+2.管道可以用来进行具有血缘关系的进程之间进行通信，常用与父子通信    
+3.管道是面向字节流的(网络)    
+4.半双工---单向通信(特殊概念)    
+5.互斥与同步一致**  
+
+**| 匿名管信息**
+
+
+
+### 进程池
+
+**基于匿名管道的进程池**
+
+![image-20251124144929743](../picture/image-20251124144929743.png)
+
+```c++
+ for(int i = 0; i < PROCESS_NUM; i++)    
+  {    
+    int fds[2];    
+    int n = pipe(fds);    
+    assert(n == 0);    
+    (void)n;    
+    
+    pid_t id = fork();    
+                                                                                                                                                  
+    if(id == 0)    
+    {    
+      // 处理任务    
+      close(fds[1]);    
+    
+      exit(0);    
+    }    
+    
+    close(fds[0]);    
+  }    
+```
+
+**五个兄弟进程关系**
+
+
+
+**复习**
+
+**通信**
+
+**进程间交流**
+
+**进程具有独立性-----先让进程看到同一份资源-----看到公共资源---开始通信**
+
+**子进程  --- pcb 进程地址空间  文件描述符**
+
+**pipe**
+
+**管道的特点**
+
+**复习**
+
+
+
+## 3进程池
+
+
+
+```c++
+  #include <iostream>    
+  #include <sys/wait.h>    
+  #include <sys/types.h>    
+  #include <vector>    
+  #include <cstdlib>    
+  #include <unistd.h>    
+  #include <cassert>    
+  #include <string>    
+  #include <sys/types.h>    
+  #include <functional>    
+  #include <ctime>    
+  #include <unistd.h>    
+      
+  using namespace std;    
+      
+  #define PROCESS_NUM 5    
+  #define Make_Seed() srand((unsigned long)time(nullptr)^getpid()^0x1112^rand()%1234)   // 随机数
+      
+  typedef void(*func_t)(); // 函数指针 类型    
+      
+  void downLoadTask()    
+  {    
+    cout<< getpid()<<":下载任务" <<endl;    
+  }    
+      
+  void ioTask()    
+  {    
+    cout<< getpid() <<":io任务" <<endl;    
+  }    
+      
+  void flushTask()    
+  {    
+    cout<<getpid() <<":刷新任务"<<endl;                                                                                              
+  }   
+  
+  // 放任务    
+  void loadTaskFunc(vector<func_t>* out)    
+  {
+    assert(out);
+    out->push_back(downLoadTask);
+    out->push_back(ioTask);                                                                                         
+    out->push_back(flushTask);
+  }
+  
+  // 子进程的信息
+  class SubEd
+  {
+  public:
+    SubEd(pid_t subId, int writeFd)
+      :subId_(subId)
+      ,writeFd_(writeFd)
+    {
+      char namebuffer[1024];
+      snprintf(namebuffer, sizeof(namebuffer), "process-%d[(pid)%d-(fd)%d]", num++,subId_, writeFd_);
+      name_ = namebuffer;
+    }
+  public: 
+    static int num;
+    string name_;
+    pid_t subId_;
+    int writeFd_;
+  };
+  
+  int SubEd::num = 0;
+  
+  int reveTask(int readFd)
+  {
+    int code = 0;
+    ssize_t s = read(readFd, &code, sizeof(code));
+  
+    if(s == 4) return code;
+    else if(s <= 0) return -1;
+    else return 0;
+  }
+
+ void cteateSubProcess(vector<SubEd>* subs, vector<func_t>& funcMap)
+  {
+    vector<int> deletefd;
+    for(int i = 0; i < PROCESS_NUM; i++)
+    {
+      int fds[2];
+      int n = pipe(fds);
+      assert(n == 0);
+      (void)n;
+      // bug 
+      // 父进程打开的文件，是会被子进程共享的
+      // 关闭前面的进程的管道描述符 
+      // 
+      pid_t id = fork();
+  
+      if(id == 0)
+      {                                                                                                         
+          for(size_t i = 0; i < deletefd.size(); i++)
+          {
+            close(deletefd[i]);
+          }
+  
+        // 处理任务
+        close(fds[1]); // 关闭写端
+        
+        // 1接收命令码，没有就阻塞。
+        while(true)
+        {
+         int commandcode = reveTask(fds[0]);
+       	 if(commandcode >= 0 && (int)commandcode < funcMap.size()) // size_t类型和int类型的
+         {
+           funcMap[commandcode]();
+         }
+         else if(commandcode == -1) break;
+        }
+        exit(0);
+      }
+  
+      close(fds[0]);
+      SubEd sub(id, fds[1]);
+     // (*subs).push_back(sub);
+      subs->push_back(sub);
+      deletefd.push_back(fds[1]);
+    }
+  }
+  
+  void sendTask(const SubEd& process, int tasknum)
+  {
+    cout<< "send tasknum:" << tasknum << " send to " << process.name_ <<endl;
+    int n = write(process.writeFd_, &tasknum, sizeof(tasknum));
+    assert(n == sizeof(int));
+    (void)n;
+  }
+
+// 子进程均衡
+void loadBalanceContrl(vector<SubEd>& subs, vector<func_t>& funcMap, int count)
+  {
+    // 父进程控制子进程
+    int processnum = subs.size();
+    int tasknum = funcMap.size();
+    
+    bool forever = (count == 0 ? true : false);
+  
+    while(true)
+    {
+      // 1选择一个子进程-----vector 
+      int subIdx = rand() % processnum; 
+  
+      // 2选择一个任务-------
+      int taskIdx = rand() % tasknum;
+  
+      // 3任务发送给选择的进程
+      sendTask(subs[subIdx], taskIdx);                                                                                                            
+      sleep(2);
+      
+      if(!forever)
+      {
+        count--;
+        if(count == 0) break;
+      }
+    }
+    // write quit---》read 0
+    for(int i = 0; i < processnum; i++)
+    {
+      close(subs[i].writeFd_);
+    }
+  }
+
+  void waitProcess(vector<SubEd> process)
+  {
+    int processnum = process.size();
+    for(int i = 0; i < processnum; i++)
+    {
+      waitpid(process[i].subId_, NULL,0);
+      cout<< "wait sub process success ..." << process[i].subId_ <<endl;
+    }
+  }
+  
+  int main()
+  {
+    Make_Seed(); 
+    // 创建一批子进程
+    // 子进程id和写入的fd
+    
+    vector<SubEd> subs; // 先描述，后组织起来
+    vector<func_t> funcMap; 
+  
+    loadTaskFunc(&funcMap); 
+    cteateSubProcess(&subs, funcMap);
+  
+    int taskCnt = 3; // cnt == -1 
+  
+    // loadBal
+    loadBalanceContrl(subs, funcMap, taskCnt);
+  
+    // 回收子进程
+    waitProcess(subs);
+    return 0;
+  }
+
+
+```
+
+
+
+## 4命名管道
+
+![image-20260504203630354](../picture/image-20260504203630354.png)
+
+```makefile
+.PHONY:all                                                                                                                                        
+all:server client    
+    
+server:server.cc    
+  g++ -o $@ $^    
+client:client.cc    
+  g++ -o $@ $^    
+    
+.PHONY:clean    
+clean:    
+  rm -rf server client    
+
+```
+
+
+
+```
+mafifo:创建一个管道文件
+mafifo name_pip
+```
+
+
+
+```shell
+while true; do read msg; echo "$msg" > name_pipe; done  写
+while true; do cat name_pipe; done  读
+
+```
+
+
+
+![image-20251125104624878](../picture/image-20251125104624878.png)
+
+**命名管道（**Named Pipe**），也叫 **FIFO（First In First Out）**，是 Linux 中一种 **进程间通信（IPC）** 的方式。**
+
+它的特点是：
+ 📌 **在文件系统中有一个名字（文件路径）**
+ 📌 **进程之间通过读/写这个“文件”进行通信**
+ 📌 **数据先进先出（FIFO）**
+ 📌 **只能用于进程间单向通信（一个读一个写）**，但可以创建两个管道实现双向通信
+
+**命名管道是一种带名字的内核缓冲区，不同进程通过对它读写进行通信。**
+
+
+
+![image-20251125105722749](../picture/image-20251125105722749.png)
+
+
+
+**唯一性 == 路径 + 文件名**
+
+
+
+```c++
+#pragma once     
+    
+#include <fcntl.h>    
+#include <unistd.h>    
+#include <cassert>    
+#include <iostream>    
+#include <string>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <cerrno>    
+#include <cstring>    
+                                                                                                  
+#define NAME_PIPE "/tmp/mypipe.106"    
+    
+bool createFifo(const std::string& path)    
+{    
+  umask(0);    
+  int n = mkfifo(path.c_str(), 0600);    
+    
+  if(n == 0)    
+  {    
+    return true;    
+  }    
+  else    
+  {    
+    std::cout<< "cerrno:" << errno << " err string " << strerror(errno) <<std::endl;    
+    return false;    
+  }    
+}    
+    
+void removeFifo(const std::string& path)    // 删除文件
+{    
+  int n = unlink(path.c_str());    
+  assert(n == 0);                         // 意料之中assert    
+  (void)n;                        // 意料之外if判断  (void)n防止被警告，小技巧    
+} 
+```
+
+
+
+
+
+```c++
+#include "comm.hpp"
+
+int main()
 {
-    const unsigned char *p = buffer;
-
-    while (length > 0) {
-        ssize_t n = write(fd, p, length);
-        if (n > 0) {
-            p += (size_t)n;
-            length -= (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        die("write");
-    }
+  
+  bool r = createFifo(NAME_PIPE);
+  assert(r);    
+  (void)r;    
+    
+  std::cout<<"server begin" << std::endl;    
+  int rfd = open(NAME_PIPE, O_RDONLY);    
+  std::cout<<"server end" << std::endl;    
+  if(rfd < 0)    
+  {    
+    exit(1);    
+  }    
+    
+  char buffer[1024];    
+  while(true)    
+  {    
+    
+    ssize_t s = read(rfd, buffer, sizeof(buffer) - 1);    
+    if(s>0)    
+    {    
+      buffer[s] = 0;    
+      std::cout<< "client->server # "<< buffer << std::endl;    
+    }    
+    else if(s == 0)    
+    {    
+      std::cout<< "client quit , me too! "<<std::endl;    
+      break;    
+    }    
+    else    
+    {                                                                                
+      std::cout<< "err string " << strerror(errno) <<std::endl;    
+      break;    
+    }    
+  } 
+  
+   close(rfd);
+  removeFifo(NAME_PIPE);
+  return 0;
 }
 
-int main(void)
-{
-    int pipefd[2];
-    if (pipe(pipefd) == -1) {
-        die("pipe");
-    }
-
-    pid_t pid = fork();
-    if (pid == -1) {
-        die("fork");
-    }
-
-    if (pid == 0) {
-        if (close(pipefd[1]) == -1) {
-            _exit(120);
-        }
-
-        char buffer[128];
-        for (;;) {
-            ssize_t n = read(pipefd[0], buffer, sizeof(buffer));
-            if (n > 0) {
-                write_all(STDOUT_FILENO, buffer, (size_t)n);
-                continue;
-            }
-            if (n == 0) {
-                break;
-            }
-            if (errno == EINTR) {
-                continue;
-            }
-            _exit(121);
-        }
-
-        close(pipefd[0]);
-        _exit(EXIT_SUCCESS);
-    }
-
-    if (close(pipefd[0]) == -1) {
-        die("close read end");
-    }
-
-    const char message[] = "message from parent\n";
-    write_all(pipefd[1], message, sizeof(message) - 1);
-
-    if (close(pipefd[1]) == -1) {
-        die("close write end");
-    }
-
-    int status = 0;
-    while (waitpid(pid, &status, 0) == -1) {
-        if (errno != EINTR) {
-            die("waitpid");
-        }
-    }
-
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0
-               ? EXIT_SUCCESS
-               : EXIT_FAILURE;
-}
 ```
 
-编译运行：
 
-```bash
-gcc -std=c11 -Wall -Wextra -Wpedantic pipe_demo.c -o pipe_demo
-./pipe_demo
+
+```c++
+#include "comm.hpp"                                                                                                                               
+int main()    
+{    
+  std::cout<< "cliend begin" <<std::endl;    
+  int rfd = open(NAME_PIPE, O_WRONLY);    
+  std::cout<< "cliend end" <<std::endl;    
+  if(rfd < 0) exit(1);    
+    
+  char buffer[1024];    
+  while(true)    
+  {    
+    std::cout<< " please say# ";    
+    fgets(buffer, sizeof(buffer), stdin);    
+    if(strlen(buffer) > 0)    
+    {    
+      buffer[strlen(buffer) - 1] = 0;    
+    }    
+    ssize_t n =write(rfd,buffer, strlen(buffer));    
+    
+    assert(n == strlen(buffer));    
+    (void)n;    
+  }    
+  close(rfd);    
+  return 0;    
+} 
 ```
 
-### 2.4 管道的读写规则
 
-#### 有写端存在，但暂时没有数据
 
-- 阻塞读：`read` 等待数据；
-- 非阻塞读：`read` 返回 `-1`，`errno` 为 `EAGAIN` 或 `EWOULDBLOCK`。
+## 5共享内存
 
-#### 所有写端都已关闭
+### 共享内存原理
 
-管道数据读完后，`read` 返回 `0`，表示 EOF。
+![image-20260505122301217](../picture/image-20260505122301217.png)
 
-#### 有读端存在，但缓冲区已满
+**1.共享内存的原理**
 
-- 阻塞写：等待缓冲区出现空间；
-- 非阻塞写：可能返回 `-1`，`errno` 为 `EAGAIN` 或 `EWOULDBLOCK`。
+**pcb---进程地址空间---页表---物理内存**
 
-#### 所有读端都已关闭
+**共享内存**
 
-写入会触发 `SIGPIPE`；如果该信号被忽略或捕获，`write` 返回 `-1`，`errno` 为 `EPIPE`。
+  **1.申请一块空间，TODO**
+  **2.创建好的内存空间，映射到进程的地址空间！ 挂接起来**  **看到同一份资源**
+  **3.未来不想通信了，取消进程和内存的映射关系，然后释放内存.去关联。释放共享内存。**
 
-### 2.5 `PIPE_BUF` 与原子写
+![image-20251125150225349](../picture/image-20251125150225349.png)
 
-多个进程同时写同一个管道时，并不能认为每次 `write` 的数据都永远不会交错。
 
-POSIX 保证：当单次写入长度不超过该管道的 `PIPE_BUF` 时，写入对于其他写者是原子的。可以查询：
 
-```c
-long pipe_buf = fpathconf(pipefd[1], _PC_PIPE_BUF);
-```
+ **理解**
+ **a.进程间通信，是专门设计的，用来IPC**
+ **b.共享内存是一种通信的方式，所有想通信的人，都可以用。**
+ **c.OS一定可能会同时存在的很多的共享内存**
 
-注意：原子写只解决“数据是否交错”，不等于业务协议已经完整。应用仍然需要设计消息长度、分隔符或固定格式。
+**2.共享内存的概念**
 
-### 2.6 `pipe2`
+**通过让不同进程，看到同一个内存块的方式：共享内存**
 
-Linux 提供 `pipe2`，可以在创建时原子设置标志：
 
-```c
-#define _GNU_SOURCE
-#include <fcntl.h>
-#include <unistd.h>
 
-int pipefd[2];
-pipe2(pipefd, O_CLOEXEC | O_NONBLOCK);
-```
+### 接口唯一性标识
 
-- `O_CLOEXEC`：执行 `exec` 时自动关闭描述符，避免泄漏给新程序；
-- `O_NONBLOCK`：把读写端设置为非阻塞。
+**shmget接口**
 
-## 三、使用管道连接多个程序
-
-Shell 中的：
-
-```bash
-ps aux | grep nginx | wc -l
-```
-
-本质上是创建多个进程，再使用管道连接前一个进程的标准输出和后一个进程的标准输入。
-
-核心步骤是：
-
-1. 为相邻命令创建管道；
-2. `fork` 子进程；
-3. 使用 `dup2` 将管道端复制到 `STDIN_FILENO` 或 `STDOUT_FILENO`；
-4. 关闭所有不再使用的原始描述符；
-5. 调用 `execvp` 执行命令；
-6. 父进程关闭管道并等待子进程。
-
-例如把一个子进程的标准输出接入管道：
-
-```c
-if (dup2(pipefd[1], STDOUT_FILENO) == -1) {
-    _exit(126);
-}
-close(pipefd[0]);
-close(pipefd[1]);
-execlp("ls", "ls", "-l", (char *)NULL);
-_exit(127);
-```
-
-`dup2` 后一定要关闭原描述符，否则容易出现描述符泄漏或 EOF 无法到达。
-
-## 四、命名管道 FIFO
-
-匿名管道依赖继承得到的文件描述符，通常用于亲缘进程。FIFO 在文件系统中有名字，因此无亲缘关系的进程也能通过同一路径打开它。
-
-### 4.1 创建 FIFO
-
-命令方式：
-
-```bash
-mkfifo /tmp/demo.fifo
-ls -l /tmp/demo.fifo
-```
-
-C 接口：
-
-```c
-#include <sys/stat.h>
-
-int mkfifo(const char *pathname, mode_t mode);
-```
-
-FIFO 是特殊文件，磁盘目录项只保存其名字和元数据，业务数据仍在内核缓冲区中流动。
-
-### 4.2 打开规则
-
-| 打开方式 | 阻塞模式 | 非阻塞模式 |
-| --- | --- | --- |
-| `O_RDONLY` | 等待写者打开 | 立即成功；暂无写者时读取行为需结合状态判断 |
-| `O_WRONLY` | 等待读者打开 | 无读者时失败，`errno=ENXIO` |
-
-为了简化实验，可以先在两个终端中执行：
-
-终端一：
-
-```bash
-cat < /tmp/demo.fifo
-```
-
-终端二：
-
-```bash
-printf 'hello fifo\n' > /tmp/demo.fifo
-```
-
-实验结束：
-
-```bash
-rm -f /tmp/demo.fifo
-```
-
-不要让多个互不信任的用户共用一个权限宽松、路径可预测的 FIFO。程序创建 FIFO 时还应考虑 `umask`、路径所有者和符号链接攻击。
-
-## 五、System V 共享内存
-
-### 5.1 工作原理
-
-共享内存允许多个进程把同一个物理内存对象映射到各自的虚拟地址空间。建立映射后，进程可直接读写共享区域，不必像管道那样让每次业务数据都经过一次系统调用中转。
-
-因此共享内存适合传输大量数据，但它只解决“共享”，**不自动解决互斥、同步、消息边界和数据一致性**。
-
-### 5.2 主要接口
+![image-20251125151113053](../picture/image-20251125151113053.png)
 
 ```c
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
-int shmget(key_t key, size_t size, int shmflg);
+int shmget(key_t key, size_t size, int shmflg); shmget = shared memory get
+
+IPC_CREAT:  ：:：不存在创建，存在就获取  。 0就是
+IPC_EXCL :  IPC_CAEAT | IPC_EXCL 不存在创建，存在报错返回。 成功是一个新的内存。
+
+key_t key 
+key:是什么不重要，能进行唯一性标识最重要。ftok函数,ftok(char* patnmame, char proj__id);
+
+```
+
+
+
+```c++
+ #include <sys/types.h>
+ #include <sys/ipc.h>
+
+ key_t ftok(const char *pathname, int proj_id);
+
+```
+
+
+
+### 在谈key
+
+![image-20251126104138308](../picture/image-20251126104138308.png)
+
+**shmid是用户层，key是内核层面的**
+
+
+
+**shmget(key size flag) ;   key设置进内核里面去的。**
+
+**在来理解key：**
+
+**1.os同时存在共享内存---》  申请的内存也是先描述，后组织起来的**
+
+​	**共享内存也是如此（申请，释放）---》先描述，后组织。**
+
+​	**共享内存 == 物理内存块 + 共享内存的相关属性。**
+
+**2.申请空间TODO---------》**
+
+**3.是什么不重要，能进行唯一标识-》**
+
+​	**创建共享内存的时候，怎么保证共享内存是唯一的。key！**
+
+​	**另一个进程也看到同一个key就行了**
+
+​	**key在哪儿？共享内存的对应属性里面的。struct shm{int key}**
+
+​	**shmget(k,size,flag): 为什么不直接使用key作为标识符呢？ 为了和解耦(学校学号，员工员工号，内核层和用户层)**
+
+​	**深沉理解，把key设置近，共享内存的属性里面的！！**
+
+**key是系统使用的， int是用户使用的。**
+
+
+
+**如何查看ipc资源**
+
+​	**ipcs -m/-q/-s**
+
+![image-20260506144929812](../picture/image-20260506144929812.png)
+
+### ipc资源特征
+
+![image-20260506144750428](../picture/image-20260506144750428.png)
+
+**ipc资源的特征**
+
+**共享内存的生命周期是随OS的，不是随进程的（lpcs -m) (system v版本的特征)**
+
+**ipcrm -m id 删除共享内存**
+
+```c++
+  #include <sys/ipc.h>
+  #include <sys/shm.h>
+  int shmctl(int shmid, int cmd, struct shmid_ds *buf);
+
+```
+
+**谁创建谁删除的**
+
+![image-20260506145258034](../picture/image-20260506145258034.png)
+
+**关联起来的**
+
+```c++
+#include <sys/types.h>
+#include <sys/shm.h>
 void *shmat(int shmid, const void *shmaddr, int shmflg);
-int shmdt(const void *shmaddr);
-int shmctl(int shmid, int cmd, struct shmid_ds *buf);
+
 ```
 
-职责如下：
 
-| 接口 | 作用 |
-| --- | --- |
-| `shmget` | 创建或取得共享内存段 |
-| `shmat` | 把共享内存附加到当前进程地址空间 |
-| `shmdt` | 解除当前进程的映射 |
-| `shmctl(..., IPC_RMID, ...)` | 标记共享内存段待删除 |
 
-`shmdt` 只是解除当前进程映射，不等于删除内核中的共享内存对象。
+### 共享内存优点
 
-### 5.3 `ftok` 不是强唯一标识
+![image-20260506145005580](../picture/image-20260506145005580.png)
 
-```c
-key_t key = ftok("/some/existing/path", 0x42);
+![image-20260506145020507](../picture/image-20260506145020507.png)
+
+**共享内存的优点**
+
+**所有进程间通信最快的!大大减少数据拷贝的速度。综合考虑管道和共享内存，考虑键盘输入和显示器输出。共享内存几次拷贝？管道几次拷贝？**
+
+**管道**
+
+**char buffer**    **write 管道 read **   **char buffer**
+
+**共享内存**
+
+**输入    共享内存  输出**
+
+
+
+**共享内存的缺点**
+
+**不给我进行同步和互斥操作，没有对数据进行任何保护！对共享内存进行保护，你如何实现呢？ 写完，通知读端读取。没有通知的时候，server等待**
+
+
+
+**解决方案**
+
+**创建一个管道，通知共享内存进行数据读取。**
+
+![image-20251126142415193](../picture/image-20251126142415193.png)
+
+
+
+**struct shmid_ds**
+
 ```
-
-`ftok` 方便多个进程生成相同 `key_t`，但可能发生碰撞。安全敏感或大型系统不应把“`ftok` 结果绝不重复”当作设计前提。
-
-### 5.4 创建与清理
-
-```c
-key_t key = ftok("/tmp", 0x42);
-if (key == (key_t)-1) {
-    perror("ftok");
-    return 1;
-}
-
-int shmid = shmget(key, 4096, IPC_CREAT | IPC_EXCL | 0600);
-if (shmid == -1) {
-    perror("shmget");
-    return 1;
-}
-
-void *address = shmat(shmid, NULL, 0);
-if (address == (void *)-1) {
-    perror("shmat");
-    shmctl(shmid, IPC_RMID, NULL);
-    return 1;
-}
-
-/* 使用共享内存 */
-
-shmdt(address);
-shmctl(shmid, IPC_RMID, NULL);
-```
-
-`IPC_RMID` 会把对象标记为删除；通常要等最后一个附加进程脱离后，内核才真正释放它。
-
-### 5.5 查看 System V IPC 对象
-
-```bash
-ipcs -m
-ipcs -q
-ipcs -s
-```
-
-删除指定对象：
-
-```bash
-ipcrm -m SHMID
-ipcrm -q MSQID
-ipcrm -s SEMID
-```
-
-不要在不了解对象归属时批量删除 IPC 资源。
-
-### 5.6 如何同步共享内存
-
-共享内存中的生产者和消费者至少要解决：
-
-- 数据是否已经写完；
-- 读者能否看到完整结果；
-- 多个写者是否会同时覆盖；
-- 进程异常退出后如何恢复。
-
-可选方案包括：
-
-1. System V 信号量；
-2. POSIX 命名信号量；
-3. 放在共享内存中的进程共享互斥锁与条件变量；
-4. 使用原子变量和明确的内存序；
-5. 通过管道或 `eventfd` 传递“数据已就绪”通知。
-
-跨进程使用 pthread 互斥锁时，必须设置 `PTHREAD_PROCESS_SHARED` 属性；需要容忍持锁进程崩溃时，还应研究 robust mutex。
-
-## 六、System V 消息队列
-
-消息队列由内核保存一组带类型的离散消息，常用接口如下：
-
-```c
-#include <sys/msg.h>
-
-int msgget(key_t key, int msgflg);
-int msgsnd(int msqid, const void *msgp, size_t msgsz, int msgflg);
-ssize_t msgrcv(int msqid, void *msgp, size_t msgsz,
-               long msgtyp, int msgflg);
-int msgctl(int msqid, int cmd, struct msqid_ds *buf);
-```
-
-消息结构的第一个成员必须是正的 `long` 类型消息类型：
-
-```c
-struct message {
-    long type;
-    char data[256];
+struct shmid_ds {
+    struct ipc_perm shm_perm;   // 权限和所有者信息
+    size_t          shm_segsz;  // 共享内存段大小（字节）
+    time_t          shm_atime;  // 最后 attach 时间
+    time_t          shm_dtime;  // 最后 detach 时间
+    time_t          shm_ctime;  // 最后修改时间（shmctl IPC_SET）
+    pid_t           shm_cpid;   // 创建该共享内存段的进程 PID
+    pid_t           shm_lpid;   // 最后一次操作该共享内存段的进程 PID
+    shmatt_t        shm_nattch; // 当前 attach 的进程数量（引用计数）
 };
+
 ```
 
-传给 `msgsnd` 和 `msgrcv` 的 `msgsz` **不包含** `long type` 的大小。
 
-消息队列保留消息边界，比字节流管道更适合“命令 + 参数”式通信；但队列容量有限，对象还可能在进程退出后继续存在，需要显式管理生命周期。
 
-## 七、System V 信号量
+| 字段           | 含义                                         |
+| -------------- | -------------------------------------------- |
+| **shm_perm**   | 权限信息（owner、group、mode），类似文件权限 |
+| **shm_segsz**  | 共享内存段大小（shmget 创建时指定）          |
+| **shm_atime**  | 最后一次 `shmat()` 的时间                    |
+| **shm_dtime**  | 最后一次 `shmdt()` 的时间                    |
+| **shm_ctime**  | 最后一次 `shmctl(IPC_SET)` 或创建时间        |
+| **shm_cpid**   | 创建共享内存段的进程 PID                     |
+| **shm_lpid**   | 最后一次操作共享内存的进程 PID               |
+| **shm_nattch** | 当前 attach 的次数（多少进程映射了它）       |
 
-信号量维护的是计数状态，主要用于同步和互斥，而不是承载业务数据。
 
-```c
-#include <sys/sem.h>
 
-int semget(key_t key, int nsems, int semflg);
-int semop(int semid, struct sembuf *sops, size_t nsops);
-int semctl(int semid, int semnum, int cmd, ...);
+**shm_perm**
+
+```c++
+struct ipc_perm {
+    key_t  key;    // shmget 使用的 key
+    uid_t  uid;    // 所有者 uid
+    gid_t  gid;    // 所属组 gid
+    uid_t  cuid;   // 创建者 uid
+    gid_t  cgid;   // 创建者 gid
+    mode_t mode;   // 权限位（类似 chmod）
+};
+
+
 ```
 
-`semop` 可以把多个操作作为一个原子操作集合提交。常见思路：
 
-- P 操作：计数不足时等待，满足后减一；
-- V 操作：计数加一，唤醒可能等待的进程。
 
-System V 信号量接口历史悠久但比较复杂。线程同步或新项目也可考虑 POSIX 信号量、pthread 同步原语、`eventfd` 等工具。
+**给你的和你能用的，两回事。**
 
-## 八、IPC 的选择建议
 
-| 需求 | 优先考虑 |
-| --- | --- |
-| 父子进程传递少量字节流 | 匿名管道 |
-| 两个无亲缘命令行程序简单通信 | FIFO |
-| 本机客户端/服务器、需要双向通信 | Unix 域套接字 |
-| 大块数据、高吞吐 | 共享内存 + 同步机制 |
-| 离散命令、需要消息边界 | 消息队列或 Unix 域数据报套接字 |
-| 只传递计数或唤醒事件 | 信号量、`eventfd` |
 
-工程中还应同时考虑：
+```c++
+#ifndef __COMM_HPP__    
+#define __COMM_HPP__     
+    
+#include <iostream>    
+#include <cerrno>    
+#include <cstring>    
+#include <cstdio>    
+#include <stdlib.h>    
+#include <sys/ipc.h>    
+#include <sys/shm.h>    
+#include <unistd.h>    
+    
+#define MAX_SIZE 4096    //4kb为单位的 建议的
+                                                                                                                                                  
+#define PATHNAME "/tmp"    
+#define PROJ_ID 0X66     
+                  
+key_t getKey()    
+{                                                                        
+  key_t k = ftok(PATHNAME, PROJ_ID); // 同样的数据，同样的key值，整形    
+  if(k < 0)    
+  {                               
+    // cin,cout,cerr---> 0,1,2            
+    // stdin stdout stderr
+    std::cerr<< errno << ":" << strerror(errno) <<std::endl;    
+    exit(1);    
+  }            
+  return k;    
+}    
 
-- 生命周期与异常清理；
-- 权限和身份认证；
-- 背压与容量限制；
-- 阻塞、超时和取消；
-- 数据协议的版本兼容；
-- 进程崩溃后的恢复策略。
+                 
+// IPC_CREAT     
+// IPC_EXCL    
+//                                      
+int getShmHelper(key_t k, int flags)    
+{                                                       
+  // k是要shmget，设置共享内存的属性里面的，用来表示    
+  // 该共享进程在内核的唯一性的    
+  //                     
+  // 用户层    内核层                       
+  // shmid vs  key  ：key是shmind的属性  
+   // fd    vs  inode：inode是fd的属性
+    int shmid = shmget(k, MAX_SIZE, flags); // 唯一标识符，大小，标识符
+    if(shmid  < 0)
+    {
+      std::cerr<< errno << " : " << strerror(errno) <<std::endl;
+      exit(2);
+    }
+    return shmid;
+}
 
-## 九、常见错误
+int createShm(key_t k)
+{
+  return getShmHelper(k, IPC_CREAT  | 0600);
+}
 
-### 9.1 忘记关闭无用的管道端
+int getShm(key_t k)
+{
+  return getShmHelper(k, IPC_CREAT  /*0*/);
+}
 
-只要还有任意写端打开，读端就不会得到 EOF。
 
-### 9.2 认为一次 `read` 对应一次 `write`
+// 挂接到共享内存里面的
+void* attachShm(int shmid)
+{
+  // 纯数字没有任何意义的，必须的有类型才行的
+  // int a = 10;
+  // 100字面量，
+  // 100u;
+  // 10u
+  // 10L
+  // 10;
+  // 3.14f
+   void* mem = shmat(shmid,nullptr,0); // 8个字节，int四字节^L
+  if((long long)mem == 1L)
+  {
+    std::cerr<< errno << " : " << strerror(errno) <<std::endl;
+    exit(3);                                                                                                                       
+  }
 
-管道是字节流，一次写入可能被多次读取，多次写入也可能被一次读取。必须由应用层协议确定边界。
+  return mem;
+}
 
-### 9.3 把共享内存当作天然线程安全
+void detachShm(void* start)
+{
+  if(shmdt(start) == -1)
+  {
+    std::cerr<< errno << " : " << strerror(errno) <<std::endl;
+  }
+}
 
-共享内存只提供共同地址区域，不提供自动互斥和可见性协议。
 
-### 9.4 只 `shmdt`，不管理对象生命周期
+// 删除共享内存
+// shmctl(id,cmd, shmid_ds* buf);
+void delShm(int shmid)
+{
+  if(shmctl(shmid, IPC_RMID, nullptr) == -1)
+  {
+    std::cerr<< errno << " : " << strerror(errno) <<std::endl;
+  }
+}
+#endif 
 
-System V IPC 对象具有内核持久性，创建者应明确谁负责执行 `IPC_RMID`。
 
-### 9.5 忽略错误码和信号中断
+```
 
-`read`、`write`、`waitpid` 等接口可能因信号返回 `EINTR`。程序要区分可重试错误、暂时不可用和真正失败。
 
-## 十、总结
 
-1. 匿名管道是内核字节流，最常用于亲缘进程。
-2. FIFO 通过路径让无亲缘进程建立管道式通信。
-3. 管道通信要正确关闭无用描述符，并自行设计消息边界。
-4. 共享内存吞吐高，但必须额外设计同步和生命周期管理。
-5. 消息队列保留消息边界，信号量主要负责同步。
-6. IPC 机制没有绝对优劣，应根据数据量、关系模型、可靠性和维护成本选择。
+```c++
+#include "comm.hpp"                                                                                                                               
+    
+    
+int main()    
+{    
+    
+// 获取key    
+  key_t k = getKey();    
+  printf("0x%x\n", k); // key     
+    
+// shmget:共享内存创建    
+  int shmid = createShm(k); // shmid    
+  printf("%d \n", shmid);    
+    
+  sleep(10);    
+// 链接内存    
+  char* start = (char*)attachShm(shmid);    
+  printf("attach success, address start: %p \n", start);    
+    
+// 读取数据    
+  while(true)    
+  {    
+    printf("client say : %s ", start);  // 共享内存读数据  
+    struct shmid_ds ds;    
+    shmctl(shmid, IPC_STAT, &ds);    
+    sleep(1);    
+  }    
+    
+  // 去关联    
+  detachShm(start);    
+    
+  sleep(5);    
+// 删除共享内存    
+// 删除，谁创建谁删除    
+  delShm(shmid);    
+  return 0;    
+}
+```
+
+
+
+```c++
+#include "comm.hpp"                                                                                                                               
+int main()    
+{    
+    
+// key获取    
+  key_t k = getKey();    
+  printf("key : 0x%x\n", k);    
+    
+// shmid获取    
+  int shmid = getShm(k);    
+  printf("shmid : %d\n", shmid);    
+    
+// 链接内存    
+  char* start = (char*)attachShm(shmid);    
+  printf("attach success, address start: %p \n", start);    
+    
+// 通信    
+  const char* msg = "hello server, 我是另一个进程，正在和你通信";    
+  pid_t id = getpid();    
+  int cnt = 1;    
+  while(true)    
+  {    
+    snprintf(start, MAX_SIZE, "%s[pid %d][消息次数 ；%d]\n", msg, id, cnt++);  // 往共享内存发数据   
+  }    
+    
+// 断开链接    
+  detachShm(start);    
+    
+  return 0;    
+} 
+```
+
+
+
+![image-20251126144947531](../picture/image-20251126144947531.png)
+
+
+
+### 复习
+
+**进程间通信的本质，看同一份资源**
+
+![image-20260507142254015](../picture/image-20260507142254015.png)
+
+![image-20260507142442817](../picture/image-20260507142442817.png)
+
+
+
+
+
+## 消息队列
+
+![image-20260507143158936](../picture/image-20260507143158936.png)
+
+
+
+## 信号量
+
+![image-20260507144002089](../picture/image-20260507144002089.png)
+
+![image-20260507144111695](../picture/image-20260507144111695.png)
+
+![image-20260507144140799](../picture/image-20260507144140799.png)
+
+
+
+## 学习建议
+
+![image-20260507150103717](../picture/image-20260507150103717.png)
+
+
+
+| **需求场景**          | **推荐方式**  | **理由**                 |
+| --------------------- | ------------- | ------------------------ |
+| **极高性能/大数据量** | 共享内存      | 零拷贝，延迟最低         |
+| **简单命令/流式数据** | 管道 (Pipe)   | 简单稳定，符合 Unix 哲学 |
+| **请求/响应架构**     | UDS (Socket)  | 逻辑清晰，易于扩展和解耦 |
+| **仅通知事件**        | 信号 (Signal) | 开销极小，响应迅速       |
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 

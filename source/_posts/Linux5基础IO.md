@@ -17,1553 +17,2905 @@ order: 6
 permalink: "2026/07/29/Linux基础IO/"
 ---
 
-Linux 的 I/O 学习可以沿着一条清晰的路径展开：
-
-1. 应用程序通过 C 标准库或系统调用访问文件；
-2. 内核通过文件描述符把进程与已打开文件连接起来；
-3. `dup2()` 改变文件描述符的指向，从而实现重定向；
-4. 用户态缓冲区、内核缓存和存储设备共同决定 I/O 的性能与持久性；
-5. 文件系统使用 inode、目录项和数据块管理磁盘文件；
-6. 静态库和动态库把可复用的目标代码交付给其他程序。
-
-本文会把这些知识连接成一个整体，并通过可编译的示例说明常用接口、底层关系和易错点。
 
 
+# BIT.5_基础IO.pdf
 
----
+## 1重新谈论文件
 
-## 1. 重新认识文件与 I/O
+**文件操作的本质：进程和被打开文件的操作。**
 
-### 1.1 文件由内容和属性组成
+**1  空文件也要在磁盘占空间**
+**2  文件== 内容 + 属性**
+**3  文件操作 == 属性操作 + 内容操作 + (文件内容 + 文件属性 )**
+**4  标定一个文件  必须使用 文件路径  + 文件名 唯一性**
+**5  如果没有默认指定文件路径，默认是在当前路径访问文件  进程当前路径**
+**6   fopen fclose fread fwrite 等接口写完之后，代码编译之后，形成二进制文件之后，但是没有运行 文件对应的操作没有被执行！**
+ 	**对文件的操作本质是进程对文件的操作**
+**7  一个文件没有被打开，可以被直接访问吗？ 不可以的. 一个文件要被访问，就要打开。被我们的进程打开。**
+**用户进程+OS的接口   是不是所有磁盘的文件都被打开？不是的**
+                   **被打开的**
+                   **没有被打开的 文件系统**
 
-从使用者角度看，一个文件至少包含两类信息：
+ **对文件的操作本质是进程对文件的操作**
 
-- **文件内容**：文本、图片、程序指令、结构化数据等；
-- **文件属性**：类型、权限、大小、所有者、时间戳、链接数等元数据。
+**结论：文件操作的本质：进程和被打开文件的关系。**
 
-空文件虽然没有用户数据，也仍然需要保存 inode、目录项等元数据，因此不会完全“零成本”。具体占用空间取决于文件系统实现。
+![image-20260424095737096](../picture/image-20260424095737096.png)
 
-文件名和路径用于定位文件。相对路径从进程的当前工作目录开始解析，绝对路径则从根目录 `/` 开始解析。
+**进程和被打开文件的操作。**
 
-### 1.2 文件操作的本质
 
-磁盘文件本身不会执行代码。只有程序运行成进程，并实际调用 I/O 接口后，文件操作才会发生。
 
-因此可以把文件操作理解为：
+## 回顾C文件接口
 
-> 进程通过操作系统提供的接口，访问已打开的文件对象。
+**1.c语言，c++，java, python, php, go , shell? 操作接口都不一样的。**
 
-文件通常要先打开，再读写，最后关闭：
+ 	**文件在哪里呢--->>磁盘--》硬件---》os---》所有人想访问磁盘，都不能绕过os--->>使用os提供的接口-->>可以，操作系统只有一个**
+ 	**---》上层语言无论如何变化**
 
-```text
-路径名
-  |
-  | open / fopen
-  v
-打开文件对象
-  |
-  | read/write 或 fread/fwrite
-  v
-读取或修改内容
-  |
-  | close / fclose
-  v
-释放当前进程持有的引用   
-```
+​	**a库函数必须 调用 系统调用接口**
 
-“关闭文件”主要表示当前进程不再持有这次打开产生的引用，并不等同于删除磁盘上的文件。
+​	**b库函数可以千变万化，但是底层不变--- 如何降低学习成本呢?         学习不变的**
 
-### 1.3 C 标准库接口与系统调用接口
+![image-20260424100404488](../picture/image-20260424100404488.png)
 
-不同语言的文件接口各不相同，但最终都需要借助操作系统访问设备和文件系统。
 
-以 C 语言为例：
 
-| 层次 | 常见对象 | 常见接口 | 主要特点 |
-|---|---|---|---|
-| C 标准库 | `FILE *` | `fopen`、`fgets`、`fprintf`、`fread`、`fclose` | 跨平台、带用户态缓冲、格式化能力丰富 |
-| POSIX 系统接口 | 文件描述符 `int fd` | `open`、`read`、`write`、`lseek`、`close` | 更接近内核，适合系统编程 |
-
-在 Linux 上，C 标准库文件函数通常会在内部使用 `open`、`read`、`write`、`close` 等系统接口，但两者不能简单视为一一对应：标准库还负责缓冲、格式转换、错误状态和流状态管理。
-
-### 1.4 `fopen()` 的打开模式
-
-```text
-#include <stdio.h>
-
-FILE *fopen(const char *pathname, const char *mode);
-```
-
-常用模式如下：
-
-| 模式 | 可读 | 可写 | 文件不存在 | 文件已存在 | 写入位置 |
-|---|---:|---:|---|---|---|
-| `"r"` | 是 | 否 | 失败 | 保留原内容 | — |
-| `"w"` | 否 | 是 | 创建 | 清空 | 从头写 |
-| `"a"` | 否 | 是 | 创建 | 保留 | 每次写到末尾 |
-| `"r+"` | 是 | 是 | 失败 | 保留原内容 | 从头开始，可定位 |
-| `"w+"` | 是 | 是 | 创建 | 清空 | 从头写 |
-| `"a+"` | 是 | 是 | 创建 | 保留 | 写操作追加到末尾 |
-
-在 Windows 等平台，`b` 用于区分文本模式和二进制模式，例如 `"rb"`、`"wb"`。在 POSIX/Linux 上，文本模式与二进制模式通常没有这种换行转换差异，但为了可移植性，处理二进制文件时仍建议写明 `b`。
-
-下面的程序写入并重新读取一个文本文件：
+**2操作C语言**
 
 ```c
-#define _POSIX_C_SOURCE 200809L
-#include <stdio.h>
-#include <string.h>
+#include <stdio.h>    
+#include <unistd.h>    
+    
+#define FILE_NAME "log.txt"    
+    
+int main()    
+{    
+  // r w r+(读写，不存在出错) w+(读写，不存在创建，每次都会重新) 
+  // a(append 追加) a+  不存在创建 
+  FILE* fp = fopen(FILE_NAME, "w");    
+  if(NULL == fp)    
+  {    
+    perror("fopen");    
+    return 1;    
+  }    
+    
+  int cnt = 5;    
+  while(cnt)    
+  {    
+    fprintf(fp, "%s:%d\n", "hello bit", cnt--);                                                                                                                              
+  }    
+    
+  fclose(fp);    
+    
+  return 0;    
+}  
+```
 
-int main(void)
-{
-    const char *filename = "log.txt";
-    FILE *fp = fopen(filename, "w+");
 
-    if (fp == NULL)
-    {
-        perror("fopen");
-        return 1;
-    }
 
-    for (int i = 3; i >= 1; --i)
-    {
-        if (fprintf(fp, "hello Linux: %d\n", i) < 0)
-        {
-            perror("fprintf");
-            fclose(fp);
-            return 1;
-        }
-    }
+```c
+#include <stdio.h>    
+#include <string.h>    
+#include <unistd.h>    
+    
+#define FILE_NAME "log.txt"    
+    
+int main()    
+{    
+   FILE* fp = fopen(FILE_NAME, "r"); 
+    
+   if(NULL == fp)    
+   {    
+     perror("fopen");    
+     return 1;    
+   }    
+    
+   char buffer[64];    
+   while(fgets(buffer, sizeof(buffer) - 1, fp) != NULL)    
+   {    
+     buffer[strlen(buffer) - 1] = 0;                                                                                                                                         
+      puts(buffer);    
+   }    
+    
+   fclose(fp);  
+  
+  return 0;
+ }
+```
 
-    rewind(fp);
 
-    char line[128];
-    while (fgets(line, sizeof(line), fp) != NULL)
-    {
-        fputs(line, stdout);
-    }
 
-    if (ferror(fp))
-    {
-        perror("fgets");
-        fclose(fp);
-        return 1;
-    }
 
-    if (fclose(fp) == EOF)
-    {
-        perror("fclose");
-        return 1;
-    }
 
-    return 0;
+```c
+#include <stdio.h>    
+#include <string.h>    
+#include <unistd.h>    
+    
+#define FILE_NAME "log.txt"    
+    
+int main()    
+{    
+    
+   FILE* fp = fopen(FILE_NAME, "a"); 
+    
+   if(NULL == fp)    
+   {    
+     perror("fopen");    
+     return 1;    
+   }    
+    
+    
+   int cnt = 5;    
+   while(cnt)    
+   {    
+     fprintf(fp, "%s:%d\n", "hello bit", cnt--);    
+   }    
+    
+   fclose(fp); 
+   
+   return 0;
+ }
+```
+
+
+
+**已w方式单纯打开文件，c会默认自动清空内部数据。**
+
+**普通文件默认权限是666**
+
+**目录文件默认权限是777**
+
+### 总结
+
+**r:只是读取文件内容，文件不存在就失败的。w:写方式打开，文件不存在就创建。文件都是重新写入的。a:追加写，文件不存在就创建。**
+
+**r+:文件读写方式打开，文件必须存在。w+：读写方式打开，文件存在则清空重新，不存在则创建。a+:读写追加，文件不存在则创建。**
+
+| 模式   | 含义                                   |
+| ------ | -------------------------------------- |
+| `"r"`  | 只读打开，文件必须存在                 |
+| `"w"`  | 只写打开，文件不存在则创建，存在则清空 |
+| `"a"`  | 追加写，文件不存在则创建               |
+| `"r+"` | 读写打开，文件必须存在                 |
+| `"w+"` | 读写打开，文件不存在则创建，存在则清空 |
+| `"a+"` | 读写追加，文件不存在则创建             |
+| `"rb"` | 二进制只读                             |
+| `"wb"` | 二进制只写                             |
+| `"ab"` | 二进制追加                             |
+
+
+
+## 系统接口
+
+### **标记位**
+
+**c语言传标记为，int--》一个标记位一个标记位                                                                                                                               
+ 32个比特位。通过比特位传递选项。**
+
+**标记位传参数**
+
+```c
+#include <stdio.h>                                                                                                                                                           
+#include <string.h>    
+#include <unistd.h>    
+    
+// 每一个宏，对应的数据值，只有一个比特位是1，位置不重叠    
+#define ONE   0x1  // (1<<0)    
+#define TWO   0x2  // (1<<1)    
+#define THREE 0x4  // (1<<2)    
+#define FOUR  0x8  // (1<<3)    
+    
+void show(int flags)    
+{    
+  if(flags & ONE )   printf("one \n");    
+  if(flags & TWO )   printf("two  \n");    
+  if(flags & THREE ) printf("three  \n");    
+  if(flags & FOUR )  printf("four  \n");    
+}    
+    
+int main()    
+{    
+ show(ONE);    
+ show(TWO);    
+ show(ONE | TWO);    
+return 0;
+}    
+
+```
+
+
+
+ **sszie_t write(int fd, const void * buf, size_t count)  文本类，二进制类。是c语言提供给你的。**
+                        **操作系统看来都是二进制位。**
+
+![image-20251119142757461](../picture/image-20251119142757461.png)
+
+  
+
+## open 系统接口
+
+**系统往文件里面写入数据**
+
+**open函数，**
+
+```c
+#include <stdio.h>    
+#include <assert.h>    
+#include <string.h>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+    
+#define FILE_NAME "log.txt"    
+    
+int main()    
+{    
+      
+  umask(0);    // 自定义掩码
+  // c-- W > O_WRONLY | O_CREAT | O_TRUNC, 0666    
+  /*    
+   *int fd = open(FILE_NAME, O_WRONLY | O_CREAT | O_TRUNC, 0666);    
+   */    
+    
+  int fd = open(FILE_NAME, O_WRONLY | O_CREAT | O_APPEND, 0666);    
+  if(fd < 0)    
+  {    
+    perror("open");    
+    return 1;    
+  }    
+    
+  int cnt = 5;    
+  char buffer[64];    
+  while(cnt)    
+  {                                                                                                                                                                          
+    sprintf(buffer, "%s:%d\n", "harallo bit", cnt--);    
+    // 你以斜杠零结尾是c语言规定的，和我文件有什么关系呢？    
+    write(fd, buffer, strlen(buffer)); // strlen计算\0之前的数据, 这里面不写要写入 \0    
+  }    
+    
+    
+  /*    
+   *printf("%d \n", fd);    
+   */    
+    
+  close(fd);    
+return 0
 }
 ```
 
-这里使用 `ferror()` 区分“正常读到文件末尾”和“读取失败”。仅凭 `fgets()` 返回 `NULL`，无法判断是哪一种情况。
+```
+O_CREAT      文件不存在则创建
+O_EXCL       与 O_CREAT 搭配：文件存在则报错
+O_TRUNC      清空文件
+O_APPEND     写入自动追加
+O_NONBLOCK   非阻塞模式（设备/网络）
+O_CLOEXEC    exec 时自动关闭 fd（安全）
 
-### 1.5 C 标准 I/O 接口速查
-
-| 需求 | 接口 | 关键点 |
-|---|---|---|
-| 读取一个字符 | `fgetc()` | 返回类型是 `int`，便于表示所有字节值和 `EOF` |
-| 写入一个字符 | `fputc()` | 成功返回写入字符，失败返回 `EOF` |
-| 读取一行/字符串 | `fgets()` | 最多读取 `size - 1` 个字符，保留可能读到的换行 |
-| 写入字符串 | `fputs()` | 不自动添加换行 |
-| 格式化读写 | `fscanf()`、`fprintf()` | 需要检查返回值，避免格式和参数不匹配 |
-| 二进制块读写 | `fread()`、`fwrite()` | 返回成功处理的“元素个数”，类型是 `size_t` |
-| 调整文件位置 | `fseek()`、`rewind()` | 文本流的可移植定位规则更受限制 |
-| 刷新输出流 | `fflush()` | 把用户态输出缓冲提交给底层接口，不保证已落盘 |
-
-`fread()` 返回的是实际读到的元素数，不会返回负数。返回值小于请求数量时，应结合 `feof()` 和 `ferror()` 判断原因。
-
-### 1.6 本节小结
-
-- 文件由内容与元数据组成；
-- 文件操作发生在运行中的进程里；
-- C 标准库使用 `FILE *`，POSIX 系统接口使用文件描述符；
-- 标准库提供缓冲和格式化，系统接口更接近内核；
-- 读取接口返回不足时，要区分 EOF 与错误。
-
----
-
-## 2. 系统调用与文件描述符
-
-### 2.1 位图式标志参数
-
-`open()` 的第二个参数使用多个比特位组合选项。每个宏占据互不冲突的位，使用按位或 `|` 组合，使用按位与 `&` 检查。
-
-
-例如：
-
-```text
-O_WRONLY | O_CREAT | O_TRUNC
+1. 日志文件                    O_WRONLY | O_CREAT | O_APPEND
+2. 锁文件（防重复启动）       O_WRONLY | O_CREAT | O_EXCL
+3. 清空后写入                 O_WRONLY | O_CREAT | O_TRUNC
+4. 非阻塞设备                 O_RDWR   | O_NONBLOCK
+5. 安全读取（不泄漏 FD）      O_RDONLY | O_CLOEXEC
 ```
 
-表示“只写；不存在则创建；存在则清空”。
-
-访问模式 `O_RDONLY`、`O_WRONLY`、`O_RDWR` 应通过 `O_ACCMODE` 解析。尤其在 Linux 中 `O_RDONLY` 的值通常是 0，因此不能使用 `flags & O_RDONLY` 判断是否只读。
-
-### 2.2 `open()`：打开或创建文件
-
-```text
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-
-int open(const char *pathname, int flags, ...);
-```
-
-常用标志：
-
-| 标志 | 含义 |
-|---|---|
-| `O_RDONLY` | 只读 |
-| `O_WRONLY` | 只写 |
-| `O_RDWR` | 读写 |
-| `O_CREAT` | 文件不存在时创建 |
-| `O_EXCL` | 与 `O_CREAT` 搭配，要求文件必须原先不存在 |
-| `O_TRUNC` | 以可写方式打开时把普通文件长度截断为 0 |
-| `O_APPEND` | 每次写入前把位置移动到文件末尾，保证追加定位的原子性 |
-| `O_NONBLOCK` | 对支持该语义的对象启用非阻塞模式 |
-| `O_CLOEXEC` | 成功执行 `exec` 时自动关闭该描述符 |
-
-当指定 `O_CREAT` 时，需要额外传入创建权限，例如：
-
-```text
-open("log.txt", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
-```
-
-最终权限不是简单等于 `0666`，而是：
-
-```text
-最终权限 = mode & ~umask
-```
-
-普通文件常以 `0666` 作为申请权限，目录常以 `0777` 作为申请权限，再由进程的 `umask` 屏蔽部分权限。`umask` 不应在通用库代码中随意全局修改，因为它属于进程级状态。
-
-### 2.3 `read()`、`write()` 与 `close()`
-
-```text
-#include <unistd.h>
-
-ssize_t read(int fd, void *buf, size_t count);
-ssize_t write(int fd, const void *buf, size_t count);
-int close(int fd);
-```
-
-`read()` 返回值：
-
-| 返回值 | 含义 |
-|---:|---|
-| `> 0` | 实际读取的字节数 |
-| `0` | 到达文件末尾；对管道/套接字也可能表示对端已关闭写方向 |
-| `-1` | 失败，检查 `errno` |
-
-`write()` 成功时返回实际写入的字节数。即使没有报错，也可能小于请求长度，因此稳健程序需要处理“部分写入”。
-
-`read()` 和 `write()` 都可能被信号中断并返回 `-1`、设置 `errno = EINTR`。对非阻塞对象，还可能出现 `EAGAIN` 或 `EWOULDBLOCK`。
-
-### 2.4 一个可靠的文件复制示例
-
-下面的程序使用系统接口复制文件，并正确处理 `EINTR` 和部分写入：
+## **read**
 
 ```c
-#define _POSIX_C_SOURCE 200809L
-#include <errno.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <unistd.h>
-
-static int write_all(int fd, const char *buf, size_t size)
-{
-    size_t written = 0;
-
-    while (written < size)
-    {
-        ssize_t n = write(fd, buf + written, size - written);
-
-        if (n > 0)
-        {
-            written += (size_t)n;
-            continue;
-        }
-
-        if (n < 0 && errno == EINTR)
-        {
-            continue;
-        }
-
-        if (n == 0)
-        {
-            errno = EIO;
-        }
-
-        return -1;
-    }
-
-    return 0;
+#include <stdio.h>    
+#include <assert.h>    
+#include <string.h>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+    
+#define FILE_NAME "log.txt"    
+    
+int main()    
+{    
+      
+  umask(0);    
+    
+  int fd = open(FILE_NAME, O_RDONLY);    
+  if(fd < 0)    
+  {    
+    perror("open");    
+    return 1;    
+  }    
+    
+  char buffer[1024];    
+  ssize_t num = read(fd, buffer, sizeof(buffer) - 1);  //
+  if(num > 0) buffer[num] = 0;    
+  printf("%s \n", buffer);    
+    
+    
+  close(fd);    
+ return 0
 }
+```
 
-int main(int argc, char *argv[])
-{
-    if (argc != 3)
+
+
+## 文件管理系统
+
+**struct  file{}内核数据结构，先描述。**
+
+**struct file* fdarry[], 后组织的。**
+
+![image-20260424145646438](../picture/image-20260424145646438.png)
+
+**语言层面封装了系统层面的接口**
+
+![image-20251119145854786](../picture/image-20251119145854786.png)
+
+
+
+**如何理解这里的文件呢？**
+**文件操作的本质：进程和被打开文件的关系**
+**1.进程可以打开多个文件吗？ 可以的！ 系统中一定会存在大量的被打开的文件。被打开的文件要不要被OS管理起来呢？(要的)**
+ **如何管理呢？(先描述，后组织)  操作系统为了管理对应的打开文件吗，必定要为文件创建对应的内核数据结构标识文件**
+
+
+
+**struct file{} 包含了文件的大部分属性  内核数据结构**
+
+**为什么fd是从3开始的呢？**
+
+![image-20251119151723854](../picture/image-20251119151723854.png)
+
+
+
+```c
+#include <stdio.h>      
+#include <unistd.h>      
+#include <string.h>      
+#include <sys/types.h>      
+#include <sys/stat.h>      
+#include <fcntl.h>      
+#include <assert.h>      
+#include <stdlib.h>      
+#include <unistd.h>      
+      
+#define FILE_NAME(number) "log.txt"#number      
+      
+int main()      
+{      
+     
+ umask(0);
+ printf("stdin->fd:%d\n",  stdin->_fileno);
+ printf("stdout->fd:%d\n", stdout->_fileno);
+ printf("stderr->fd:%d\n", stderr->_fileno);  
+    
+  int fd0 = open(FILE_NAME(1), O_WRONLY | O_CREAT | O_ASYNC, 0666);      
+  int fd1 = open(FILE_NAME(2), O_WRONLY | O_CREAT | O_ASYNC, 0666);      
+  int fd2 = open(FILE_NAME(3), O_WRONLY | O_CREAT | O_ASYNC, 0666);      
+  int fd3 = open(FILE_NAME(4), O_WRONLY | O_CREAT | O_ASYNC, 0666);      
+  int fd4 = open(FILE_NAME(5), O_WRONLY | O_CREAT | O_ASYNC, 0666);      
+  int fd5 = open(FILE_NAME(6), O_WRONLY | O_CREAT | O_ASYNC, 0666);      
+         
+  printf("fd %d \n", fd0);      
+  printf("fd %d \n", fd1);      
+  printf("fd %d \n", fd2);      
+  printf("fd %d \n", fd3);      
+  printf("fd %d \n", fd4);      
+  printf("fd %d \n", fd5);      
+                   
+  close(fd0);      
+  close(fd1);      
+  close(fd2);      
+  close(fd3);      
+  close(fd4);      
+  close(fd5);      
+
+  return 0;      
+}      
+
+```
+
+
+
+![image-20251119152316825](../picture/image-20251119152316825.png)
+
+**进程控制块里面 有打开文件的信息。**
+
+**PCB里面的 strcut file_struct* files**
+
+**struct file_struct 结构体里面**
+
+**struct file* fd_array[]  数组。**
+
+```
+struct files_struct* files
+struct file
+```
+
+
+
+**内建指令：自己进程执行的指令**
+
+**当前路径**
+
+**shell原理的**
+
+**文件的操作：c/c++接口，linux接口。 进程和被打开文件的关系。**
+
+**进程访问文件 必须经过OS，进程需要管理 文件的。**
+
+**文件描述符**
+
+**复习**
+
+**当前路径 工作 路径 **
+
+**文件系统和文件的操作**
+
+**文件描述符**
+
+**文件描述符是从 stdin stdout stderr file1 file2 ...**
+
+**其它语言本质是对系统接口的封装。**
+
+**struct file_struct.  struct file* fd_array[] **
+
+**复习**
+
+
+
+**文件描述符**
+
+```c
+#include <stdio.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+    
+int main()    
+{    
+    
+   /*    
+    *close(0);    
+    */    
+    
+    close(1); //,标准输出的，显示器     
+    
+   /*    
+    *close(2);    
+    */    
+    
+  umask(0);    
+  int fd = open("log.txt",O_WRONLY | O_CREAT | O_TRUNC, 0666);    
+  if(fd < 0)    
+  {    
+    perror("open failed");    
+    return 1;    
+  }    
+    
+  printf("open fd %d \n", fd);    
+  fprintf(stdout, "open fd %d \n", fd);    
+  fflush(stdout);    // 这里必须刷新数据才能看到，因为缓冲区
+                                                                                                                                                                             
+  close(fd);    
+  return 0;     
+}         
+```
+
+**上面的代码就是重定向，本来到显示器，结果到文件里面去了的**
+
+![image-20251119214501168](../picture/image-20251119214501168.png)
+
+
+
+**重定向的本质是什么？
+ 上层用的fd不变，在内核中更改了fd对应的的struct file*的地址**
+
+![image-20251119214727715](../picture/image-20251119214727715.png)
+
+
+
+## 分配规则
+
+![image-20260425084720821](../picture/image-20260425084720821.png)
+
+**struct files_struct**
+
+**struct file* fd_array[]**
+
+**struct file**
+
+**fd的分配规则：从小到大找到最小且没有被占用的fd。默认012打开，所以一般是默认是3.**
+
+
+
+![image-20260425085916103](../picture/image-20260425085916103.png)
+
+```c
+#include <stdio.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+    
+int main()    
+{    
+    
+   /*    
+    *close(0);    
+    */    
+    
+    close(1); //,标准输出的，显示器     
+    
+   /*    
+    *close(2);    
+    */    
+    
+  umask(0);    
+  int fd = open("log.txt",O_WRONLY | O_CREAT | O_TRUNC, 0666);    
+  if(fd < 0)    
+  {    
+    perror("open failed");    
+    return 1;    
+  }    
+    
+  printf("open fd %d \n", fd);    
+  fprintf(stdout, "open fd %d \n", fd);    
+  fflush(stdout);    // 这里必须刷新数据才能看到，因为缓冲区
+                                                                                                                                                                             
+  close(fd);    
+  return 0;     
+}
+```
+
+**这就是重定向：本来是输出到显示器的，现在输出到文件里面去了的。**
+
+
+
+## 重定向
+
+![image-20260425090448302](../picture/image-20260425090448302.png)
+
+**系统重定向函数**
+
+**dup2函数**
+
+```c
+    int dup2(int oldfd, int newfd);
+
+    dup2() makes newfd be the copy of oldfd, closing newfd first if necessary, but note the following:
+
+```
+
+**先关闭后面的fd，然后在把它复制给前面的**
+
+
+
+### 输出重定向
+
+**输出重定向**
+
+```c
+#include <stdio.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+#include <string.h>    
+    
+int main()    
+{    
+    
+  umask(0);    
+  int fd = open("log.txt",O_WRONLY | O_CREAT | O_TRUNC, 0666);    
+  /*    
+   *int fd = open("log.txt",O_WRONLY | O_CREAT | O_APPEND, 0666);    
+   */                                                                                                                                                                        
+  if(fd < 0)    
+  {    
+    perror("open failed");    
+    return 1;    
+  }    
+    
+  // 现在1的位置是 fd了。现在输出数据是往fd里面了，而不是stdout(显示器了)    
+  // 1.先关闭1
+  // 2.让fd=1
+  // 重定向了直接fd
+  dup2(fd, 1);  // fd--->1    也可以理解fd-->1，fd直接重定向到1了。
+    
+    
+  printf("open fd %d \n", fd); // 往stdout里面输出数据    
+  fprintf(stdout, "open fd : %d \n", fd);    
+    
+  const char*msg = "hello world";    
+  write(1,msg, strlen(msg));    
+  fflush(stdout);    
+    
+    
+    
+  close(fd);    
+  return 0;    
+}    
+
+```
+
+
+
+### 追加重定向 
+
+**追加重定向 **
+
+```c
+#include <stdio.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+#include <string.h>    
+    
+int main()    
+{    
+      
+  umask(0);    
+  /*    
+   *int fd = open("log.txt",O_WRONLY | O_CREAT | O_TRUNC, 0666);    
+   */    
+      
+  int fd = open("log.txt",O_WRONLY | O_CREAT | O_APPEND, 0666);    
+  if(fd < 0)    
+  {    
+    perror("open failed");    
+    return 1;    
+  }    
+    
+  // 现在1的位置是 fd了。现在输出数据是往fd里面了，而不是stdout(显示器了)    
+  dup2(fd, 1);  // fd--->1    
+    
+      
+  printf("open fd %d \n", fd); // 往stdout里面输出数据    
+  fprintf(stdout, "open fd : %d \n", fd);    
+    
+  const char*msg = "hello world";    
+  write(1,msg, strlen(msg));    
+  fflush(stdout);    
+                                                                                                                                                                             
+  close(fd);    
+  return 0;     
+}               
+
+```
+
+
+
+### 输入重定向
+
+**输入重定向**
+
+```c
+#include <stdio.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+#include <string.h>    
+                      
+int main()             
+{    
+    
+  umask(0);    
+  int fd = open("log.txt",O_RDONLY);    
+  if(fd < 0)    
+  {    
+    perror("open failed");    
+    return 1;    
+  }    
+    
+  dup2(fd, 0); // 输入重定向                                                                                                                                          
+                                
+  char line[64];    
+  while(1)          
+  {           
+    printf("> ");    
+                     
+    if(fgets(line, sizeof(line), stdin) == NULL) // stdin read     
+    {                                                              
+      break;    
+    }           
+    printf("%s", line);    
+  }                        
+       
+  close(fd);    
+  return 0;     
+}     
+```
+
+
+
+### shell重定向
+
+![image-20260425095204053](../picture/image-20260425095204053.png)
+
+**数据结构：文件描述符系统会拷贝给子进程一份的。文件不用给子进程拷贝一份的。**
+
+**进程的程序替换会不会影响 曾经重定向的文件描述符呢？ 不会的。PCB还是原来的PCB，程序和数据load到 内存里面去了的**
+
+
+
+```c
+#include <stdio.h>    
+#include <string.h>    
+#include <stdlib.h>    
+#include <unistd.h>    
+#include <sys/types.h>    
+#include <sys/wait.h>    
+#include <assert.h>    
+#include <ctype.h>    
+#include <sys/stat.h>    
+#include <sys/types.h>    
+#include <fcntl.h>    
+#include <errno.h>    
+    
+#define NUM 1024    
+#define OPT_NUM 64    
+    
+#define NONE_REDIR   0    
+#define INPUT_REDIR  1    
+#define OUTPUT_REDIR 2    
+#define APPEND_REDIR 3    
+    
+#define trimSpace(start) do{\    
+    while(isspace(*start)) ++start;\    
+}while(0)    
+    
+int lastCode = 0;    
+int lastSig = 0;    
+    
+char linecommand[NUM];    
+char* myagrv[OPT_NUM];    
+    
+int redirType = NONE_REDIR;    
+char* redirFile = NULL;    
+    
+//     
+void commandCheck(char* command)    
+{    
+  assert(command != NULL);    
+  char* start = command;    
+  char* end = command + strlen(command);    
+  while(start < end)    
+  {    
+    if(*start == '>')    
+    {    
+      *start = '\0';    
+      start++;    
+      if(*start == '>')    
+      {    
+        redirType = APPEND_REDIR;    
+      }    
+      else     
+      {    
+        redirType = OUTPUT_REDIR;    
+      }    
+    
+      trimSpace(start);    
+          
+      redirFile = start;    
+      break;    
+    }    
+    else if(*start == '<')    
+    {    
+      *start = '\0';    
+      start++;    
+      trimSpace(start);    
+      redirType = INPUT_REDIR;    
+      redirFile = start;    
+      break;    
+    }    
+    else     
+    {    
+      start++;    
+    }    
+  }    
+}    
+    
+    
+    
+int main()    
+{    
+    
+      
+  while(1)    
+  {    
+      
+    // 初始化    
+    redirType = NONE_REDIR;    
+    redirFile = NULL;    
+    errno = 0;    
+  printf("用户名@主机名 当前路径# ");    
+  fflush(stdout);    
+    
+  char* s = fgets(linecommand, sizeof(linecommand)-1, stdin);    
+  assert(s != NULL);    
+    
+  (void)s;    
+    
+  // 清理最后一个\n    
+  //    
+  linecommand[strlen(linecommand) - 1] = 0;    
+  //  printf("test %s\n", linecommand); 
+  commandCheck(linecommand);    
+    
+  // " ls -a -l -h"    
+  myagrv[0] = strtok(linecommand, " ");    
+  
+  int i = 1;
+  if(myagrv[0] != NULL && strcmp(myagrv[0], "ls") == 0)
+  {
+    myagrv[i] =(char*) "--color=auto";
+  }
+
+  while((myagrv[i++] = strtok(NULL, " ")) != NULL)
+  {
+    ;
+  }
+
+
+  // 如果是cd指令，不需要创建子进程，让对应的shell执行。
+  // 不需要子进程来执行，让shell自己执行----- 内建/内置命令
+  if(myagrv[0] != NULL && strcmp(myagrv[0],"cd") == 0)
+  {
+    if(myagrv[1] != NULL) chdir(myagrv[1]);
+    continue;
+  }
+
+  if(myagrv[0] != NULL && myagrv[1] != NULL && strcmp(myagrv[0], "echo") == 0 )
+  {
+    if( strcmp(myagrv[1],"$?") == 0) 
     {
-        fprintf(stderr, "usage: %s SOURCE DESTINATION\n", argv[0]);
-        return 1;
+      printf("%d, %d \n", lastCode, lastSig);
+    }
+    else 
+    {
+      printf("%s \n", myagrv[1]);
     }
 
-    int input = open(argv[1], O_RDONLY | O_CLOEXEC);
-    if (input < 0)
-    {
-        perror("open source");
-        return 1;
-    }
+    continue;
+  }
 
-    int output = open(argv[2],
-                      O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
-                      0666);
-    if (output < 0)
-    {
-        perror("open destination");
-        close(input);
-        return 1;
-    }
 
-    char buffer[4096];
-    int result = 0;
+  //测试 是否成功
+  
+/*
+ *#ifdef DEBUG 
+ *  for(int i = 0; myagrv[i]; i++)
+ *  {
+ *    printf("myagrv[%d], %s \n", i, myagrv[i]);
+ *  }
+ *#endif
+ */
 
-    for (;;)
-    {
-        ssize_t n = read(input, buffer, sizeof(buffer));
+  // 执行命令 
+  pid_t id = fork();
+  assert(id != -1);
 
-        if (n > 0)
-        {
-            if (write_all(output, buffer, (size_t)n) < 0)
+   if(0)
+   {
+      execvp(myagrv[0], myagrv);
+      exit(1);
+   }
+
+   if(id == 0)
+   {
+     // 因为命令是子进程执行的，真正重定向的工作一定是子进程来完成的
+     // 如何完成重定向， 是父进程要提供的信息、
+     // 这里的重定向会影响父进程吗 进程具有独立性，不能影响父进程。拷贝struct_files
+     
+     switch(redirType)
+     {
+        case NONE_REDIR: 
+          break;
+        case INPUT_REDIR:
+          {
+            int fd = open(redirFile, O_RDONLY);
+            if(fd < 0)
             {
-                perror("write");
-                result = 1;
-                break;
+              perror("open");
+              exit(errno);
             }
-            continue;
-        }
+            dup2(fd, 0);
+          }
+          break;
+        case OUTPUT_REDIR:
+        case APPEND_REDIR:
+          {
+            int flags = O_WRONLY | O_CREAT;
+            if(redirType == APPEND_REDIR) flags |= O_APPEND;
+            else flags |= O_TRUNC;
 
-        if (n == 0)
-        {
-            break;
-        }
+           int fd = open(redirFile, flags, 0666);
+            if(fd < 0)
+            {
+              perror("open");
+              exit(errno);
+            }
 
-        if (errno == EINTR)
-        {
-            continue;
-        }
+            // 重定向文件已经打开了
+            dup2(fd, 1);
+          }
+          break;
+        default: printf("bug?\n");
+          break;
+     }
+     execv(myagrv[0], myagrv); // 执行程序替换的时候，会不会影响曾经打开的重定向文件，不会的
+     exit(1);
+   }
 
-        perror("read");
-        result = 1;
-        break;
-    }
+   int status = 0;
+   pid_t ret =  waitpid(id, &status, 0);
+   assert(ret > 0);
+   (void)ret;
 
-    if (close(input) < 0)
-    {
-        perror("close source");
-        result = 1;
-    }
-
-    if (close(output) < 0)
-    {
-        perror("close destination");
-        result = 1;
-    }
-
-    return result;
+   lastCode = (status>>8)&0xff;
+   lastSig = status & 0x7f;
+  }
+  return 0;
 }
+
 ```
 
-编译运行：
 
-```bash
-$ gcc -std=c11 -Wall -Wextra copy.c -o copy
-$ ./copy source.txt destination.txt
-```
-
-这段代码保证数据已交给内核，但并不保证已经写入非易失存储。如果业务要求断电后也必须保留数据，还需要根据场景使用 `fsync()`、目录同步和更完整的原子更新方案。
-
-### 2.5 `lseek()`：调整文件偏移量
-
-```text
-#include <unistd.h>
-
-off_t lseek(int fd, off_t offset, int whence);
-```
-
-`whence` 常见取值：
-
-- `SEEK_SET`：相对于文件开头；
-- `SEEK_CUR`：相对于当前位置；
-- `SEEK_END`：相对于文件末尾。
-
-普通磁盘文件通常可以定位；管道、FIFO 和多数套接字不能使用 `lseek()`，会返回 `-1` 并设置 `errno = ESPIPE`。
-
-文件偏移量通常属于“打开文件描述”而不是描述符数字本身。通过 `dup()` 复制的描述符、以及 `fork()` 后父子进程继承的描述符，可能共享同一个文件偏移量。
-
-### 2.6 文件描述符为什么通常从 3 开始
-
-POSIX 约定进程启动时通常已经打开三个标准描述符：
-
-| 描述符 | 宏 | 默认用途 |
-|---:|---|---|
-| `0` | `STDIN_FILENO` | 标准输入 |
-| `1` | `STDOUT_FILENO` | 标准输出 |
-| `2` | `STDERR_FILENO` | 标准错误 |
-
-
-内核通常分配当前进程中最小的可用描述符。因此，在 0、1、2 都被占用时，第一次 `open()` 常返回 3；如果先关闭 1，下一次 `open()` 可能返回 1。
-
-这只是分配规则，不应把“普通文件描述符一定从 3 开始”写死。程序启动方式、重定向和显式关闭都可能改变结果。
-
-下面用标准接口 `fileno()` 观察 `FILE *` 对应的描述符：
 
 ```c
-#define _POSIX_C_SOURCE 200809L
-#include <fcntl.h>
+// shell_simple.c
 #include <stdio.h>
-#include <unistd.h>
-
-int main(void)
-{
-    printf("stdin=%d, stdout=%d, stderr=%d\n",
-           fileno(stdin), fileno(stdout), fileno(stderr));
-
-    int first = open("one.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    int second = open("two.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-
-    if (first < 0 || second < 0)
-    {
-        perror("open");
-        if (first >= 0)
-        {
-            close(first);
-        }
-        if (second >= 0)
-        {
-            close(second);
-        }
-        return 1;
-    }
-
-    printf("first=%d, second=%d\n", first, second);
-    close(first);
-    close(second);
-    return 0;
-}
-```
-
-不要直接访问 `FILE` 结构体的私有字段，例如某些实现中的 `_fileno`。这些字段不是可移植接口，应使用 `fileno()`。
-
-### 2.7 进程的文件描述符表
-
-一个进程可以同时打开多个文件。内核需要管理系统中所有已打开对象，因此采用“先描述、后组织”的方式建立相关结构。
-
-
-可以用三个层次理解：
-
-| 层次 | 主要内容 |
-|---|---|
-| 进程文件描述符表 | `fd` 到打开文件描述的引用，以及 `FD_CLOEXEC` 等描述符级标志 |
-| 打开文件描述 | 当前偏移量、文件状态标志、对底层文件对象的引用 |
-| inode/文件对象 | 文件类型、权限、大小及具体操作方法等信息 |
-
-
-同一个底层文件可以被多次打开，形成不同的打开文件描述和独立偏移量；也可以通过 `dup()`、`dup2()` 或 `fork()` 让多个描述符引用同一个打开文件描述，从而共享偏移量和文件状态标志。
-
-### 2.8 `dup()` 与 `dup2()`
-
-```text
-#include <unistd.h>
-
-int dup(int oldfd);
-int dup2(int oldfd, int newfd);
-```
-
-- `dup(oldfd)`：返回最小可用的新描述符；
-- `dup2(oldfd, newfd)`：让 `newfd` 引用与 `oldfd` 相同的打开文件描述；
-- 如果 `oldfd != newfd`，`dup2()` 会在需要时原子地关闭原来的 `newfd`；
-- 如果二者相等且 `oldfd` 有效，`dup2()` 直接返回 `newfd`。
-
-重定向的本质不是改变 `printf()` 使用的数字 1，而是让描述符 1 在内核中指向新的打开文件描述。
-
-
-### 2.9 输出、追加与输入重定向
-
-| Shell 语法 | 打开方式 | `dup2()` 目标 |
-|---|---|---:|
-| `command > file` | `O_WRONLY | O_CREAT | O_TRUNC` | `STDOUT_FILENO` |
-| `command >> file` | `O_WRONLY | O_CREAT | O_APPEND` | `STDOUT_FILENO` |
-| `command < file` | `O_RDONLY` | `STDIN_FILENO` |
-| `command 2> file` | 写入并截断 | `STDERR_FILENO` |
-
-
-一个最小的输出重定向示例：
-
-```c
-#define _POSIX_C_SOURCE 200809L
-#include <fcntl.h>
-#include <stdio.h>
-#include <unistd.h>
-
-int main(void)
-{
-    int fd = open("log.txt",
-                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
-                  0666);
-    if (fd < 0)
-    {
-        perror("open");
-        return 1;
-    }
-
-    if (dup2(fd, STDOUT_FILENO) < 0)
-    {
-        perror("dup2");
-        close(fd);
-        return 1;
-    }
-
-    close(fd);
-
-    printf("this line goes to log.txt\n");
-    if (fflush(stdout) == EOF)
-    {
-        perror("fflush");
-        return 1;
-    }
-
-    return 0;
-}
-```
-
-`dup2()` 完成后，可以关闭原始 `fd`，因为描述符 1 已经持有相应引用。这里的 `O_CLOEXEC` 只设置在原始 `fd` 上；`dup2()` 产生的标准输出描述符不会自动继承该描述符标志，这正符合后续 `exec` 仍需保留标准输出的需求。
-
-### 2.10 Shell 如何实现重定向
-
-Shell 一般在子进程中完成以下动作：
-
-1. `fork()` 创建子进程；
-2. 子进程根据重定向类型 `open()` 文件；
-3. 子进程使用 `dup2()` 修改标准描述符；
-4. 关闭不再需要的原始描述符；
-5. 调用 `execvp()` 执行外部命令；
-6. 父进程的文件描述符不受影响，并负责 `waitpid()`。
-
-
-下面给出一个教学版实现。为突出 I/O 主线，它只支持一个重定向，并要求操作符两侧有空格，例如 `ls -l > out.txt`。
-
-```c
-#define _POSIX_C_SOURCE 200809L
-#include <errno.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <unistd.h>
+#include <assert.h>
+#include <ctype.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <errno.h>
 
-#define LINE_SIZE 1024
-#define ARG_SIZE  64
+#define NUM 1024
+#define OPT_NUM 64
 
-enum redirect_type
+#define NONE_REDIR   0
+#define INPUT_REDIR  1
+#define OUTPUT_REDIR 2
+#define APPEND_REDIR 3
+
+#define trimSpacePtr(p) do { while (*(p) && isspace((unsigned char)*(p))) ++(p); } while(0)
+
+int lastCode = 0;
+int lastSig = 0;
+
+char linecommand[NUM];
+char* myagrv[OPT_NUM];
+
+int redirType = NONE_REDIR;
+char* redirFile = NULL;
+
+/* 解析重定向（只支持简单形式：cmd ... > filename 或 >> filename 或 < filename）
+   解析后会把命令中重定向符号位置置 '\0'（从而截断命令部分），并把 redirType 与 redirFile 设好。 */
+void commandCheck(char* command)
 {
-    REDIRECT_NONE,
-    REDIRECT_INPUT,
-    REDIRECT_OUTPUT,
-    REDIRECT_APPEND
-};
-
-struct redirect_info
-{
-    enum redirect_type type;
-    char *path;
-};
-
-static int parse_line(char *line,
-                      char *argv[],
-                      int capacity,
-                      struct redirect_info *redirect)
-{
-    int argc = 0;
-    char *token = strtok(line, " \t");
-
-    redirect->type = REDIRECT_NONE;
-    redirect->path = NULL;
-
-    while (token != NULL)
-    {
-        enum redirect_type type = REDIRECT_NONE;
-
-        if (strcmp(token, "<") == 0)
-        {
-            type = REDIRECT_INPUT;
-        }
-        else if (strcmp(token, ">") == 0)
-        {
-            type = REDIRECT_OUTPUT;
-        }
-        else if (strcmp(token, ">>") == 0)
-        {
-            type = REDIRECT_APPEND;
-        }
-
-        if (type != REDIRECT_NONE)
-        {
-            if (redirect->type != REDIRECT_NONE)
-            {
-                fprintf(stderr, "only one redirection is supported\n");
-                return -1;
+    assert(command != NULL);
+    char* p = command;
+    while (*p) {
+        if (*p == '>') {
+            *p = '\0';            // 截断命令
+            p++;
+            if (*p == '>') {     // >> 追加
+                redirType = APPEND_REDIR;
+                p++;
+            } else {
+                redirType = OUTPUT_REDIR;
             }
-
-            token = strtok(NULL, " \t");
-            if (token == NULL)
-            {
-                fprintf(stderr, "redirection target is missing\n");
-                return -1;
-            }
-
-            redirect->type = type;
-            redirect->path = token;
-            token = strtok(NULL, " \t");
-
-            if (token != NULL)
-            {
-                fprintf(stderr, "redirection must be placed at the end\n");
-                return -1;
-            }
-            break;
+            trimSpacePtr(p);
+            if (*p == '\0') { redirFile = NULL; return; }
+            // 找到文件名的结尾（空白或字符串结束）
+            char* fname = p;
+            char* q = fname;
+            while (*q && !isspace((unsigned char)*q)) ++q;
+            *q = '\0'; // 截断文件名后的内容
+            redirFile = fname;
+            return;
+        } else if (*p == '<') {
+            *p = '\0';
+            p++;
+            trimSpacePtr(p);
+            redirType = INPUT_REDIR;
+            if (*p == '\0') { redirFile = NULL; return; }
+            char* fname = p;
+            char* q = fname;
+            while (*q && !isspace((unsigned char)*q)) ++q;
+            *q = '\0';
+            redirFile = fname;
+            return;
+        } else {
+            ++p;
         }
-
-        if (argc >= capacity - 1)
-        {
-            fprintf(stderr, "too many arguments\n");
-            return -1;
-        }
-
-        argv[argc++] = token;
-        token = strtok(NULL, " \t");
     }
-
-    argv[argc] = NULL;
-    return argc;
 }
 
-static int apply_redirection(const struct redirect_info *redirect)
+int main()
 {
-    if (redirect->type == REDIRECT_NONE)
-    {
-        return 0;
-    }
+    while (1) {
+        // 初始化/重置
+        redirType = NONE_REDIR;
+        redirFile = NULL;
+        errno = 0;
 
-    int fd;
-    int target;
-
-    if (redirect->type == REDIRECT_INPUT)
-    {
-        fd = open(redirect->path, O_RDONLY | O_CLOEXEC);
-        target = STDIN_FILENO;
-    }
-    else
-    {
-        int flags = O_WRONLY | O_CREAT | O_CLOEXEC;
-        flags |= redirect->type == REDIRECT_APPEND ? O_APPEND : O_TRUNC;
-        fd = open(redirect->path, flags, 0666);
-        target = STDOUT_FILENO;
-    }
-
-    if (fd < 0)
-    {
-        perror(redirect->path);
-        return -1;
-    }
-
-    if (dup2(fd, target) < 0)
-    {
-        perror("dup2");
-        close(fd);
-        return -1;
-    }
-
-    close(fd);
-    return 0;
-}
-
-static int decode_status(int status)
-{
-    if (WIFEXITED(status))
-    {
-        return WEXITSTATUS(status);
-    }
-
-    if (WIFSIGNALED(status))
-    {
-        return 128 + WTERMSIG(status);
-    }
-
-    return 1;
-}
-
-static int run_external(char *argv[],
-                        const struct redirect_info *redirect)
-{
-    pid_t id = fork();
-    if (id < 0)
-    {
-        perror("fork");
-        return 1;
-    }
-
-    if (id == 0)
-    {
-        if (apply_redirection(redirect) < 0)
-        {
-            _exit(126);
-        }
-
-        execvp(argv[0], argv);
-        perror(argv[0]);
-        _exit(127);
-    }
-
-    int status = 0;
-    pid_t ret;
-
-    do
-    {
-        ret = waitpid(id, &status, 0);
-    } while (ret < 0 && errno == EINTR);
-
-    if (ret < 0)
-    {
-        perror("waitpid");
-        return 1;
-    }
-
-    return decode_status(status);
-}
-
-int main(void)
-{
-    char line[LINE_SIZE];
-    char *argv[ARG_SIZE];
-    int last_status = 0;
-
-    for (;;)
-    {
-        printf("io-shell$ ");
+        printf("用户名@主机名 当前路径# ");
         fflush(stdout);
 
-        if (fgets(line, sizeof(line), stdin) == NULL)
-        {
-            putchar('\n');
+        char* s = fgets(linecommand, sizeof(linecommand), stdin);
+        if (s == NULL) {
+            // EOF（例如 Ctrl+D），退出 shell
+            printf("\nexit\n");
             break;
         }
 
-        if (strchr(line, '\n') == NULL)
-        {
-            int ch;
-            while ((ch = getchar()) != '\n' && ch != EOF)
-            {
-                /* 丢弃过长命令的剩余内容。 */
-            }
-            fprintf(stderr, "command line is too long\n");
-            last_status = 1;
-            continue;
+        // 去掉末尾的换行（如果有）
+        size_t len = strlen(linecommand);
+        if (len > 0 && linecommand[len - 1] == '\n') linecommand[len - 1] = '\0';
+
+        // 忽略空行
+        char* tmp = linecommand;
+        trimSpacePtr(tmp);
+        if (*tmp == '\0') continue;
+
+        // 解析重定向（会把重定向符号替换为 '\0'，并设置 redirType/redirFile）
+        commandCheck(linecommand);
+
+        // tokenization：先把命令部分拆成 tokens
+        for (int i = 0; i < OPT_NUM; ++i) myagrv[i] = NULL;
+
+        int argc = 0;
+        char* token = strtok(linecommand, " \t");
+        while (token != NULL && argc < OPT_NUM - 1) {
+            myagrv[argc++] = token;
+            token = strtok(NULL, " \t");
         }
+        myagrv[argc] = NULL;
 
-        line[strcspn(line, "\n")] = '\0';
+        if (argc == 0) continue;
 
-        struct redirect_info redirect;
-        int argc = parse_line(line, argv, ARG_SIZE, &redirect);
-        if (argc < 0)
-        {
-            last_status = 2;
-            continue;
-        }
-
-        if (argc == 0)
-        {
-            continue;
-        }
-
-        if (strcmp(argv[0], "exit") == 0)
-        {
-            return argc >= 2 ? atoi(argv[1]) : last_status;
-        }
-
-        if (strcmp(argv[0], "cd") == 0)
-        {
-            if (redirect.type != REDIRECT_NONE)
-            {
-                fprintf(stderr, "redirection for built-ins is not supported\n");
-                last_status = 2;
-                continue;
-            }
-
-            const char *target = argc >= 2 ? argv[1] : getenv("HOME");
-            if (target == NULL)
-            {
-                fprintf(stderr, "cd: HOME is not set\n");
-                last_status = 1;
-            }
-            else if (chdir(target) < 0)
-            {
-                perror("cd");
-                last_status = 1;
-            }
-            else
-            {
-                last_status = 0;
+        // 内建命令：cd
+        if (strcmp(myagrv[0], "cd") == 0) {
+            if (myagrv[1] != NULL) {
+                if (chdir(myagrv[1]) != 0) perror("chdir");
+            } else {
+                // 没有参数切到 HOME
+                char* home = getenv("HOME");
+                if (home) chdir(home);
             }
             continue;
         }
 
-        if (argc == 2 &&
-            strcmp(argv[0], "echo") == 0 &&
-            strcmp(argv[1], "$?") == 0 &&
-            redirect.type == REDIRECT_NONE)
-        {
-            printf("%d\n", last_status);
-            last_status = 0;
+        // 内建命令：echo $?
+        if (strcmp(myagrv[0], "echo") == 0 && myagrv[1] != NULL) {
+            if (strcmp(myagrv[1], "$?") == 0) {
+                printf("%d, %d\n", lastCode, lastSig);
+            } else {
+                printf("%s\n", myagrv[1]);
+            }
             continue;
         }
 
-        last_status = run_external(argv, &redirect);
-    }
+        // 如果是 ls，插入 --color=auto（插入到 argv[1]，并向后移动），并检查不越界
+        if (argc >= 1 && strcmp(myagrv[0], "ls") == 0) {
+            if (argc + 1 < OPT_NUM) {
+                // 从后往前移动
+                for (int i = argc; i >= 1; --i) {
+                    myagrv[i + 0] = myagrv[i - 1]; // move including NULL at end
+                }
+                myagrv[1] = "--color=auto";
+                argc += 1;
+                myagrv[argc] = NULL;
+            }
+        }
 
-    return last_status;
-}
-```
+        // fork + exec
+        pid_t id = fork();
+        if (id < 0) {
+            perror("fork");
+            continue;
+        }
 
-这仍然不是完整 Shell：它不解析引号、转义、无空格重定向、多重重定向、管道、后台任务和作业控制。完整解析不能仅靠 `strtok()`，通常需要词法和语法分析。
+        if (id == 0) {
+            // child: 处理重定向
+            switch (redirType) {
+                case NONE_REDIR:
+                    break;
+                case INPUT_REDIR: {
+                    if (redirFile == NULL) {
+                        fprintf(stderr, "input redirection file missing\n");
+                        _exit(1);
+                    }
+                    int fd = open(redirFile, O_RDONLY);
+                    if (fd < 0) {
+                        perror("open input");
+                        _exit(errno ? errno : 1);
+                    }
+                    if (dup2(fd, STDIN_FILENO) < 0) {
+                        perror("dup2 input");
+                        close(fd);
+                        _exit(1);
+                    }
+                    close(fd);
+                } break;
+                case OUTPUT_REDIR:
+                case APPEND_REDIR: {
+                    if (redirFile == NULL) {
+                        fprintf(stderr, "output redirection file missing\n");
+                        _exit(1);
+                    }
+                    int flags = O_WRONLY | O_CREAT;
+                    if (redirType == APPEND_REDIR) flags |= O_APPEND;
+                    else flags |= O_TRUNC;
+                    int fd = open(redirFile, flags, 0666);
+                    if (fd < 0) {
+                        perror("open output");
+                        _exit(errno ? errno : 1);
+                    }
+                    if (dup2(fd, STDOUT_FILENO) < 0) {
+                        perror("dup2 output");
+                        close(fd);
+                        _exit(1);
+                    }
+                    close(fd);
+                } break;
+                default:
+                    break;
+            }
 
-### 2.11 本节小结
+            // execvp 会根据 PATH 查找可执行文件
+            execvp(myagrv[0], myagrv);
+            // execvp 只有在失败时返回
+            perror("execvp");
+            _exit(127);
+        }
 
-- `open()` 返回当前进程可用的文件描述符；
-- `read()` 读到 0 表示 EOF，`write()` 必须考虑部分写入；
-- 文件描述符表、打开文件描述和 inode 属于不同层次；
-- `dup2(oldfd, newfd)` 让 `newfd` 指向 `oldfd` 的打开文件描述；
-- Shell 在子进程中先重定向，再 `exec`，不会改变父进程的标准输入输出。
+        // parent: 等待子进程
+        int status = 0;
+        pid_t ret = waitpid(id, &status, 0);
+        if (ret < 0) {
+            perror("waitpid");
+            continue;
+        }
 
----
-
-## 3. Linux“一切皆文件”
-
-### 3.1 统一接口的意义
-
-“一切皆文件”强调的是：Linux 尽量使用文件描述符和统一的 I/O 接口操作多种资源。
-
-可以通过 `read()`、`write()`、`close()` 等接口访问：
-
-- 普通文件和目录；
-- 终端和设备文件；
-- 管道与 FIFO；
-- 套接字；
-- `eventfd`、`timerfd`、`signalfd` 等内核对象。
-
-
-统一接口带来可组合性。例如，Shell 可以把文件、管道和终端都连接到进程的标准输入输出，而程序本身仍然只读取 0、写入 1 和 2。
-
-### 3.2 统一不等于完全相同
-
-不同对象支持的能力并不相同：
-
-- 普通文件通常支持随机定位，管道不支持 `lseek()`；
-- 目录不能像普通文件一样直接用 `read()` 解析，应用应使用 `readdir()`；
-- `fsync()` 对不同设备和文件系统的保证可能不同；
-- 非阻塞、追加、锁等标志并非适用于所有对象。
-
-因此，“一切皆文件”更准确的理解是：
-
-> 许多资源共享文件描述符模型和一组通用操作，但具体语义由对象类型决定。
-
-在内核实现中，不同文件类型可以提供不同的操作函数，从而通过统一入口表现出不同的行为，这是一种接口层面的多态。
-
-### 3.3 本节小结
-
-- 文件描述符是一种统一的资源句柄；
-- 普通文件、设备、管道和套接字可以共享部分 I/O 接口；
-- 统一接口使重定向、管道和事件驱动编程成为可能；
-- 不同对象的具体语义和支持能力仍然不同。
-
----
-
-## 4. 缓冲区与数据落盘
-
-### 4.1 为什么需要缓冲
-
-系统调用、设备访问和持久化操作都比普通内存访问昂贵。如果每产生少量数据就执行一次底层 I/O，调用次数和设备开销都会很高。
-
-缓冲区通过暂存数据、批量传输来减少频繁 I/O：
-
-- 写入方先把数据放入内存；
-- 达到某种条件后批量提交；
-- 用额外内存换取更少的调用和更高的吞吐量。
-
-### 4.2 三个容易混淆的层次
-
-讨论“缓冲区”时，必须先说明处于哪一层。
-
-| 层次 | 典型对象 | 负责者 | 常见控制接口 |
-|---|---|---|---|
-| 用户态标准 I/O 缓冲 | `FILE *` 对应的流缓冲 | C 标准库 | `fflush()`、`setvbuf()`、`fclose()` |
-| 内核缓存 | 页缓存、设备队列等 | 操作系统 | `fsync()`、`fdatasync()`、同步挂载策略 |
-| 存储设备缓存 | 磁盘/控制器内部缓存 | 硬件与驱动 | 由内核和设备协议协调 |
-
-
-调用 `write()` 后，数据已经从用户缓冲区提交给内核，但可能仍停留在页缓存中。`write()` 成功不等于数据已经安全写入磁盘。
-
-### 4.3 标准 I/O 的常见缓冲策略
-
-标准流常见三种策略：
-
-| 策略 | 含义 | 常见场景 |
-|---|---|---|
-| 无缓冲 | 尽快提交每次操作 | 标准错误常采用类似策略 |
-| 行缓冲 | 遇到换行等条件时刷新 | 连接交互式终端的标准输出 |
-| 全缓冲 | 缓冲区满或显式刷新时提交 | 普通文件输出、重定向后的标准输出 |
-
-
-具体策略由实现和运行环境决定。不能简单断言 `stdout` 永远行缓冲：当它连接终端时通常行缓冲，重定向到普通文件时通常全缓冲。
-
-常见刷新时机包括：
-
-- 缓冲区已满；
-- 行缓冲流遇到换行并满足实现条件；
-- 程序调用 `fflush()`；
-- 程序调用 `fclose()`；
-- 进程通过 `exit()` 正常退出。
-
-`_exit()` 不会刷新 C 标准 I/O 缓冲区。
-
-### 4.4 `fork()` 为什么可能造成重复输出
-
-`fork()` 会复制进程的用户态状态，其中也包括尚未刷新的标准 I/O 缓冲内容。
-
-
-下面的程序中，`fputs()` 产生的数据在 `fork()` 前仍留在用户态缓冲区；父子进程正常退出时都会刷新各自的副本，因此可能出现两份。`write()` 已在 `fork()` 前提交给内核，不会因为 `fork()` 自动重复执行。
-
-```c
-#define _POSIX_C_SOURCE 200809L
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-int main(void)
-{
-    fputs("stdio buffered; ", stdout);
-
-    const char direct[] = "write once\n";
-    ssize_t n;
-    do
-    {
-        n = write(STDOUT_FILENO, direct, sizeof(direct) - 1);
-    } while (n < 0 && errno == EINTR);
-
-    if (n < 0)
-    {
-        perror("write");
-        return 1;
-    }
-
-    pid_t id = fork();
-    if (id < 0)
-    {
-        perror("fork");
-        return 1;
-    }
-
-    if (id == 0)
-    {
-        exit(0);
-    }
-
-    if (waitpid(id, NULL, 0) < 0)
-    {
-        perror("waitpid");
-        return 1;
-    }
+        if (WIFEXITED(status)) {
+            lastCode = WEXITSTATUS(status);
+            lastSig = 0;
+        } else if (WIFSIGNALED(status)) {
+            lastCode = 128 + WTERMSIG(status); // convention
+            lastSig = WTERMSIG(status);
+        } else {
+            lastCode = status;
+            lastSig = 0;
+        }
+    } // while
 
     return 0;
 }
+
 ```
 
-避免方法：
-
-- 在 `fork()` 前调用 `fflush(NULL)` 或刷新需要的输出流；
-- 子进程 `exec` 失败后使用 `_exit()`；
-- 避免在 `fork()` 前保留不必要的待刷新数据。
-
-重复输出的直接原因是父子进程各自持有一份待刷新缓冲，不是写时拷贝“主动写了两次”。写时拷贝只是复制进程地址空间的实现优化。
-
-### 4.5 `fflush()`、`fsync()` 与 `close()`
-
-三个接口处于不同层次：
-
-| 接口 | 主要作用 | 是否保证落盘 |
-|---|---|---:|
-| `fflush(FILE *)` | 把 C 库输出缓冲提交给底层文件描述符 | 否 |
-| `fsync(fd)` | 请求把文件数据及保证恢复所需的元数据同步到存储设备 | 面向持久化，但保证受系统和硬件语义影响 |
-| `close(fd)` | 释放当前进程持有的描述符引用 | 通常不等价于 `fsync()` |
-
-如果通过 `FILE *` 写入并要求持久化，常见顺序是：
-
-```text
-fflush(stream)
-fileno(stream)
-fsync(fd)
-fclose(stream)
-```
-
-对于“安全替换配置文件”一类需求，仅同步文件内容还不一定够。通常要写临时文件、同步临时文件、原子 `rename()`，并同步所在目录，以确保目录项更新具备所需的崩溃一致性。
-
-### 4.6 标准库缓冲的概念模型
-
-`FILE *` 是不透明类型，其内部布局由 C 库实现决定。概念上，它通常需要维护：
-
-- 底层文件描述符；
-- 缓冲区地址、容量和当前使用量；
-- 读写位置和流状态；
-- EOF 与错误标志；
-- 并发访问所需的锁等信息。
 
 
-一个简化的写路径可以表示为：
+## 2Linux一切皆文件
 
-```text
-fprintf/fwrite
-    |
-    | 拷贝或格式化
-    v
-用户态 FILE 缓冲区
-    |
-    | 缓冲满、换行或 fflush
-    v
-write 系统调用
-    |
-    v
-内核页缓存/设备队列
-    |
-    | 回写或 fsync
-    v
-持久化存储
-```
+**多态**
 
-教学中可以模拟一个简易缓冲器，但不能据此假设真实 `FILE` 的字段布局，也不能忽略短写、错误状态、线程安全、读写切换和字符编码等复杂问题。
+![image-20251120093846741](../picture/image-20251120093846741.png)
 
-### 4.7 本节小结
+![image-20260425100309735](../picture/image-20260425100309735.png)
 
-- 缓冲通过批量提交减少 I/O 次数；
-- C 标准 I/O 缓冲位于用户态，内核还存在页缓存等机制；
-- `stdout` 的缓冲策略与它连接的目标有关；
-- `fork()` 会复制未刷新的用户态缓冲，可能导致重复输出；
-- `fflush()` 不等于 `fsync()`，`close()` 也不自动等于持久化保证。
+**进程地址空间**
 
----
+**引用计数信息,文件被多少人打开。**
 
-## 5. 文件系统、inode 与链接
+**一直要学习，但是也要谦虚的。**
 
-### 5.1 从块设备到文件系统
-
-传统机械硬盘通过盘面、磁道和扇区组织介质，并可使用柱面、磁头、扇区等物理概念描述位置。现代操作系统主要通过逻辑块地址（LBA）访问块设备，SSD 也对外提供类似的逻辑块接口。
+**万变不离其宗。come on**
 
 
-设备的逻辑扇区可能是 512 字节，也可能是 4 KiB；文件系统又会选择自己的块大小。很多 Linux 环境常见 4 KiB 文件系统块和 4 KiB 内存页，但这些数值不是所有系统的硬性规定。
+
+**存储**
+
+**计算**
+
+**业务**
+
+**我们做的是业务的**
+
+**一切皆文件：结构包含函数指针的。**
 
 
-批量按块访问利用了空间局部性，也减少了设备 I/O 次数和元数据管理成本。
 
-### 5.2 分区、块组和核心结构
+## 3缓冲区
 
-以 ext 系列文件系统的概念模型为例，分区可以划分为多个块组。每个块组管理一部分 inode 和数据块，从而避免所有元数据集中在单一位置。
+### 初始缓冲区
 
-
-常见结构：
-
-| 结构 | 作用 |
-|---|---|
-| Superblock | 保存文件系统整体信息，例如块大小、总块数、inode 数和状态 |
-| Group Descriptor Table | 描述各块组中位图、inode 表和空闲数量等信息 |
-| Block Bitmap | 标记数据块是否已分配 |
-| Inode Bitmap | 标记 inode 是否已分配 |
-| Inode Table | 保存 inode 元数据 |
-| Data Blocks | 保存普通文件内容、目录项或文件系统内部数据 |
-
-具体布局、备份策略和寻址方式取决于文件系统版本与配置，不能把概念图中的顺序理解为所有文件系统都完全一致。
-
-### 5.3 inode 保存什么
-
-inode 是文件系统中的元数据对象，通常包含：
-
-- 文件类型与权限；
-- 所有者 UID 和组 GID；
-- 文件大小；
-- 时间戳；
-- 硬链接计数；
-- 指向数据块或 extent 的索引信息。
-
-文件名通常不保存在文件自己的 inode 中。目录的数据块保存“文件名 → inode 编号”的目录项映射。
-
-
-因此，路径解析大致是：
-
-1. 从起点目录 inode 开始；
-2. 在目录项中查找下一段文件名；
-3. 得到对应 inode 编号；
-4. 继续处理下一段路径；
-5. 最终定位目标 inode，再访问文件内容或属性。
-
-### 5.4 删除文件到底发生了什么
-
-`unlink()` 删除的首先是某个目录中的名字，而不是立刻把所有数据块清零。
-
-典型过程：
-
-1. 删除“文件名 → inode”目录项；
-2. inode 的硬链接计数减 1；
-3. 当硬链接计数为 0，并且也没有进程继续打开该文件时，文件系统才可以回收 inode 和数据块。
-
-因此，一个文件被 `unlink()` 后，如果某个进程仍持有打开描述符，它通常仍可继续读写该文件，直到最后一个打开引用被关闭。
+**./a.out > log.txt**
 
 ```c
-#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>    
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+#include <string.h>    
+int main()    
+{    
+  // 用户数据都要经过缓冲区域的    
+  // c接口    
+  printf("hello printf \n");    
+  fprintf(stdout, "hello fprintf \n");    
+  fputs("hello fputs \n", stdout);    
+    
+  // 系统调用接口                                                                                                                                                            
+  const char* msg = "hello elifc \n";    
+  write(1, msg, strlen(msg));    
+    
+  // 执行到这里的时候，还没有刷新数据    
+  fork();    
+    
+  return 0;    
+}    
+
+```
+
+![image-20260425103814960](../picture/image-20260425103814960.png)
+
+### 总结
+
+**1.c函数会维护FILE*里面的一个缓冲区大小的。write函数就是系统的一个拷贝函数，拷贝到系统的缓冲区里面了的。**
+
+**2.stdout标准输出采用的是，行缓冲区。所以 到fork()。c函数的缓冲区已经没有数据了的。而wirte直接拷贝尽内核里面去了的。**
+
+**3.文件一般采用的是全缓冲的。普通文件下，`stdout` 默认是 全缓冲的。**
+
+​	**`fork()` 会创建子进程，子进程会复制父进程的用户空间数据，其中就包括 `stdout` 里面还没刷新的那三条 C 输出内容。**
+
+```
+// 3. fork 时，父进程用户空间中的 stdout 缓冲区也会被子进程继承。
+//    如果 fork 前 stdout 缓冲区中还有未刷新的数据，父子进程退出时都会调用 exit 刷新缓冲区。
+//    因此这部分 C 库缓冲区中的数据会被写入两次。
+//    写时拷贝是 Linux 对进程地址空间复制的优化机制，重复输出的直接原因是：
+//    父子进程各自拥有一份待刷新的 stdout 缓冲区。
+```
+
+**4.重点是：重复输出不是因为 `fork()` 自动输出了两次，而是因为 `fork()` 复制了还没刷新的 C 缓冲区。**
+
+**5.为什么write不会执行两次？  它直接把数据写入了文件描述符 `1` 对应的目标。**
+
+**6如何避免重定向时 C 输出重复？**
+
+```c
+printf("hello printf------------------c\n");
+fprintf(stdout, "hello fprintf--------c \n");
+fputs("hello fputs--------------------c \n", stdout);
+
+const char* msg = "hello elifc-------------linux \n";
+write(1, msg, strlen(msg));
+
+fflush(stdout);  // fork 前清空 C 缓冲区
+
+fork();
+
+return 0;
+```
+
+```
+printf / fprintf / fputs：
+数据先进入进程地址空间中的 stdout 缓冲区。
+fork 时，如果还没刷新，这份缓冲区会被父子进程各自拥有。
+所以可能输出两次。
+
+write：
+数据虽然来源于进程地址空间，但是 write 执行时已经交给内核。
+fork 时，没有 write 的待刷新用户态缓冲区。
+所以不会因为 fork 自动输出两次。
+```
+
+**最关键的一点。**
+
+
+
+
+
+**缓冲区相关的，下节课继续的。**
+
+**复习**
+
+**进程和被打开文件的关系**
+
+**重定向关系：dup2(fd,1)   **
+
+
+
+**复习**
+
+**用户级别的接口**
+
+**理解缓冲区域**
+
+![image-20251120103202046](../picture/image-20251120103202046.png)
+
+**本质及时一段内存。谁申请的？属于谁的？为什么要申请？**
+
+​	**例子：发快递的例子。缓存快递信息。**
+
+​	**写在缓冲区里面，不要一有数据就刷新，太浪费时间了的。**
+
+**缓冲区的意义？节省进程进行数据IO的时间！！**
+
+**我们没有进行拷贝啊？ fwrite---->其实是一个拷贝函数，将数据从进程拷贝到缓冲区或者外设中！！**
+
+**缓冲区刷新策略的问题。**
+
+**如果有一块数据，一次写入到外设。效率高。**
+
+**如果有一块数据，多次写入到外设。效率低，多次IO访问。**
+
+
+
+### 刷新策略
+
+![image-20260426075252533](../picture/image-20260426075252533.png)
+
+**缓冲区一定会结合具体设计，定制刷新自己的策略。**
+
+**1.立即刷新--无缓冲**
+
+**2.行刷新----行缓存---显示器----->给人看的**
+
+**3.缓冲区----全缓冲---磁盘文件。**
+
+​	**特例**
+
+​	**1.用户强制刷新**
+
+​	**2.进程退出，一般都要进行缓冲区刷新。**
+
+
+
+### 缓冲区位置
+
+![image-20260426075652171](../picture/image-20260426075652171.png)
+
+![image-20260426075746482](../picture/image-20260426075746482.png)
+
+**你所谓的缓冲区在哪里？指的是什么缓冲区？**
+
+​	**缓冲区域不在内核中！**
+
+​	**所有的缓冲区都指的是，用户级语言层面给我们提供的缓冲区。**
+
+​	**FILE*文件指针，这是一个结构体的。**
+
+​	**这个缓冲区在，stdout stdin stderr --> FILE* --> FILE 结构体 --> fd && 缓冲区！！！！！！！！！！！。**
+
+​	**我们在强制刷新，fflush(文件指针)， fclose(文件指针)。**
+
+```c
+#include <stdio.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 #include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+int main()
+{
+  // 用户数据都要经过缓冲区域的
+  // 用户接口
+  printf("hello printf------------------c\n");
+  fprintf(stdout, "hello fprintf--------c \n");
+  fputs("hello fputs--------------------c \n", stdout);
+
+  // 系统接口
+  const char* msg = "hello elifc-------------linux \n";
+  write(1, msg, strlen(msg));
+  
+  // 执行到这里的时候，还没有刷新数据
+  fork();
+  
+  // stdout默认是行刷新 ，fork之前，三条c函数已经数据输出到显示器了，你的FILE内部，进程进程内部不存在对应的数据了
+  // 进行了 > 写入文件不再是显示器了，而是普通文件了，采用的刷新策略全缓冲，c函数虽然有\n， 不足以将stdout缓冲区写满！
+  // 数据并没有被刷新。
+  //
+  // 执行fork时，stdout属于父进程，创建子进程，紧接着就是进程退出。但是谁先退出，一定要进行缓冲区刷新(就是修改)
+  // 发生写时拷贝
+  // 数据终止会显示两份
+  //
+  // wirte没有， write没有FILE, 用的是fd， 就没有c提供的缓冲区。
+
+  return 0;
+}
+
+```
+
+![image-20251120104414970](../picture/image-20251120104414970.png)
+
+**缓冲区是语言级别 提供的内存**
+
+**FILE*  FILE结构体**
+
+**FILE里面存着：fd和缓冲区**
+
+```c
+#include <stdio.h>                                                                                                                                                           
+#include <sys/types.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <unistd.h>    
+#include <string.h>    
+int main()    
+{    
+    
+  // 用户数据都要经过缓冲区域的    
+  // 用户接口    
+  printf("hello printf------------------c\n");    
+  fprintf(stdout, "hello fprintf--------c \n");    
+  fputs("hello fputs--------------------c \n", stdout);    
+    
+    
+    
+  // 系统接口    
+  const char* msg = "hello elifc-------------linux \n";    
+  write(1, msg, strlen(msg));    
+    
+  // 执行到这里的时候，还没有刷新数据    
+  fork();    
+    
+  // stdout默认是行刷新 ，fork之前，三条c函数已经数据输出到显示器了，你的FILE内部，进程进程内部不存在对应的数据了    
+  // 进行了 > 写入文件不再是显示器了，而是普通文件了，采用的刷新策略全缓冲，c函数虽然有\n， 不足以将stdout缓冲区写满！    
+  // 数据并没有被刷新。    
+  //    
+  // 执行fork时，stdout属于父进程，创建子进程，紧接着就是进程退出。但是谁先退出，一定要进行缓冲区刷新(就是修改)    
+  // 发生写时拷贝    
+  // 数据终止会显示两份    
+  //    
+  // wirte没有， write没有FILE, 用的是fd， 就没有c提供的缓冲区。    
+    
+  return 0;    
+}    
+
+```
+
+**/usr/include/stdio.h**
+
+![image-20260426081115098](../picture/image-20260426081115098.png)
+
+**/usr/include/libio.h**
+
+![image-20260426081206062](../picture/image-20260426081206062.png)
+
+
+
+### **模拟实现缓冲区**
+
+```c
+#pragma once                                                                                                                                                                 
+    
+#include <assert.h>    
+#include <stdlib.h>    
+#include <errno.h>    
+#include <sys/types.h>    
+#include <unistd.h>    
+#include <sys/stat.h>    
+#include <fcntl.h>    
+#include <string.h>    
+    
+#define SIZE      1024    
+#define SYNC_NOW  1    
+#define SYNC_LINE 2    
+#define SYNC_FULL 4    
+    
+    
+typedef struct _FILE    
+{    
+    int flags;      // 刷新方式    
+    int fileno;     //     
+    int cap;        // 总容量    
+    int szie;       //  使用量    
+    char buffer[SIZE];  //     
+    
+    
+}FILE_;    
+    
+FILE_* fopen_(const char* path_name, const char* mode);    
+void    fwrite_(const void* ptr, int num, FILE_* fp);    
+void   fclose_(FILE_* fp);    
+void fflush_(FILE_* fp);  
+```
+
+
+
+```c
+#include "myStdio.h"    
+    
+FILE_* fopen_(const char* path_name, const char* mode)    
+{    
+    int flags = 0;    
+    int defaultMode=0666;    
+    if(strcmp(mode, "r") == 0)    
+    {    
+      flags |= O_RDONLY;    
+    }    
+    else if(strcmp(mode, "w") == 0)    
+    {    
+      flags |= (O_WRONLY | O_CREAT | O_TRUNC);    
+    }    
+    else if(strcmp(mode, "a") == 0)    
+    {    
+      flags |= (O_WRONLY | O_CREAT | O_APPEND);    
+    }    
+    else    
+    {    
+      // todo                                                                                                                     
+    }    
+    
+    int fd = 0;    
+    
+    if(flags & O_RDONLY) fd = open(path_name, flags);    
+    else fd = open(path_name, flags, defaultMode);    
+    
+    if(fd < 0)    
+    {    
+      const char* err = strerror(errno);    
+      write(2, err, strlen(err));    
+      return NULL;    
+    }    
+    
+    
+    
+    FILE_* fp = (FILE_*)malloc(sizeof(FILE_));    
+    
+    assert(fp);    
+    
+    fp->flags = SYNC_LINE;    
+    fp->fileno = fd;    
+    fp->cap = SIZE;    
+    fp->szie = 0;    
+    memset(fp->buffer, 0, SIZE);    
+    
+    
+    
+    return fp; // 这就是为什么打开一个文件，就会返回一个FILE* 指针    
+}    
+    
+    
+    
+void fwrite_(const void* ptr, int num, FILE_* fp)    
+{    
+  // 数据写入到缓冲区中    
+   memcpy(fp->buffer + fp->szie, ptr, num); // 不考虑缓冲区的溢出    
+    
+   fp->szie += num;    
+   // 判断是否刷新    
+    
+   if(fp->flags & SYNC_NOW)    
+   {    
+    write(fp->fileno, fp->buffer, fp->szie);    
+    fp->szie = 0; // 清空缓冲区    
+   }    
+   else if(fp->flags & SYNC_FULL)    
+   {    
+     if(fp->szie == fp->cap)    
+     {    
+        write(fp->fileno, fp->buffer, fp->szie);    
+        fp->szie =  0;    
+     }    
+   }    
+   else if(fp->flags & SYNC_LINE)    
+   {    
+      if(fp->buffer[fp->szie-1] == '\n')    
+      {    
+        write(fp->fileno, fp->buffer, fp->szie);    
+        fp->szie =  0;    
+      }    
+   }    
+   else    
+   {    
+    
+   }    
+}    
+    
+    
+    
+void fflush_(FILE_* fp)    
+{    
+  // 写到系统里面    
+  if(fp->szie > 0)write(fp->fileno, fp->buffer, fp->szie);    
+    
+  // 真正的刷新    
+  // 内核缓冲区到----磁盘文件的
+  fsync(fp->fileno);    
+  fp->szie = 0;    
+}    
+    
+void fclose_(FILE_* fp)    
+{    
+  fflush_(fp);    
+  close(fp->fileno);    
+}    
+
+```
+
+
+
+```c
+#include "myStdio.h"                                                                                                                                                         
+    
+int main()    
+{    
+    
+  FILE_* fp = fopen_("./log.txt","w");    
+    
+  if(fp == NULL)    
+  {    
+    return 1;    
+  }    
+    
+  const char* msg = "helllo \n";    
+    
+  int cnt = 18;    
+  while(cnt)    
+  {    
+    fwrite_(msg, strlen(msg), fp);    
+    sleep(1);    
+    if(cnt % 3 == 0) fflush_(fp);    
+    cnt--;    
+  }    
+    
+  fclose_(fp);    
+  return 0;    
+}    
+
+```
+
+
+
+**用户缓冲区，内核缓冲区，磁盘**
+
+![image-20251121101629204](../picture/image-20251121101629204.png)
+
+**缓冲区：发送方提高效率的。**
+
+**缓冲区就是c语言提供的一块内存的。FILE*指向的结构体里面的。 写到wirte的缓冲区里面的。**
+
+**wirte操作系统级别的缓冲区。**
+
+**在写到真正的系统文件里面。**
+
+
+
+## 4文件系统
+
+**磁盘上静静躺着文件的管理**
+
+![image-20251121103037479](../picture/image-20251121103037479.png)
+
+![image-20251121103355109](../picture/image-20251121103355109.png)
+
+![image-20260426093805785](../picture/image-20260426093805785.png)
+
+![image-20260426094214087](../picture/image-20260426094214087.png)
+
+![image-20260426093908547](../picture/image-20260426093908547.png)
+
+![image-20260426155918413](../picture/image-20260426155918413.png)
+
+**硬盘是一个机械结构，相对于内存，CPU速度最慢的。**
+
+**磁道就是一圈一圈的同心圆的。磁盘的一般加载是，就是一个一个扇区。512byte。 每个扇区放数据的大小是一样的。512字节的。**
+
+**先定位哪一个磁道(磁头来回摆动。)，然后找到扇区(扇面来回转动的)。  一圈一圈的定位， 扇形扇形定位的**
+
+**柱道。竖着的同心圆的。**
+
+**磁头==面数。磁头共同进退的。柱面登场。**
+
+**先定位在那个一个磁道，然后定位磁头（盘面）， 最后定位在哪一个扇区的。 柱面---盘面---扇区。**
+
+**CHS定位法。**
+
+
+
+### 磁盘建模
+
+![image-20260426163513469](../picture/image-20260426163513469.png)
+
+![image-20260426164455753](../picture/image-20260426164455753.png)
+
+**为什么用两套地址呢？**
+
+![image-20260426165008108](../picture/image-20260426165008108.png)
+
+
+
+### 4kb
+
+**磁盘虽然是512字节，OS看来依旧很小的。0.5KB。8个扇区load内存里面的。**
+
+![image-20260426165220067](../picture/image-20260426165220067.png)
+
+**为什么是4KB，局部性原理，可能你加载的数据，旁边的数据也可能被访问的。**
+
+**特别是可执行文件  (进程地址空间的)  按照4KB加载到内存里面去了的。4KB就是传说中的页帧。**
+
+
+
+**分布式**（Distributed）是计算机科学和系统架构中的一个核心概念，简单说就是：**把一个任务或系统拆分成多个部分，交给多台计算机（节点）协同完成，对外看起来像一台超级计算机**。
+
+
+
+### 文件系统
+
+**分区**
+
+**管理100G好了，其它的就管理好了的。**  **boot:启动的**
+
+![image-20260426170413679](../picture/image-20260426170413679.png)
+
+**分组**
+
+**boot block:启动块。**
+
+**super block:保存的是整个文件系统的信息。 可能存在几个有的。多存在就方便我们进行备份的。 不同组可能存在几个的。**
+
+​	**文件 ==  内容 +  属性。linux的文件内容和文件属性，分开存储的。**
+
+​	**inode：一个固定大小的，一个文件一个inode, 文件几乎所有的属性都在inode中，文件名不再inode中的。**
+
+​	**DataBlock:文件内容大小。随着应用类型的变化，大小也在变化的。**
+
+**inode**
+
+**inode为了进行彼此进行区别，每一个都有自己的ID, 这就是inode.**
+
+**inodetable:保存了分组内部所有可用的（已经使用的+没有使用的）inode信息。**
+
+**datablock**
+
+**datablock:保存的是分组内部所有文件的数据块。**
+
+**inode Bitmap: inode对应的位图结构。位图中比特位的位置，和当前文件对应的inode位置是一一对应的。**
+
+**Block Bitmap: 数据块对应的位图结构。位图中的位置和datablock是一一对应的。**
+
+**Group Discriptor Table**
+
+**Group Discriptor Table:GDT 块组描述表**
+
+****
+
+**找一个文件是使用的是inode.怎么找到文件的dataBlock呢？**
+
+**struct inode{int blocks[]}   数据块的数组。**
+
+**数据块可以存放：其它数据块的id信息。**
+
+![image-20260426173727336](../picture/image-20260426173727336.png)
+
+**文件系统一般是惰性删除文件的。**
+
+**目录**
+
+**目录的属性**
+
+**目录的数据块放什么呢？目录的内容是：当前目录下的文件名和inode映射关系的。**
+
+
+
+**复习**
+
+**缓冲 缓存区**
+
+**缓冲区就是一块内存**
+
+**用户刷新策略和OS自己的刷新策略。**
+
+**FILE-----OS-----磁盘上**
+
+**文件系统，没有打开的文件**
+
+**复习**
+
+
+
+**磁盘的物理结构**
+
+**磁道---》盘面-----》扇区**
+
+![image-20251121110816358](../picture/image-20251121110816358.png)
+
+
+
+**磁盘访问的基本单位是512字节，但是依旧很小。 OS内的文件系统定制多个扇区的读取。1kb,2kb,4kb为基础**
+
+**哪怕是1bit位，  将4kbload到内存里面，进行读取或者修改，有必要，在写回磁盘。**
+
+
+
+**局部性原理！**
+
+**空间换时间，缓存命中。**
+
+**内存是被划分成为4kb大小的空间。页框。**
+
+**磁盘中的文件，尤其是可执行文件---按照4kb大小划分好的块。页帧**
+
+**文件 = 内容 + 属性。 linux的文件属性和文件内容是分批存储的。    
+super block保存整个文件系统的信息。    
+Inode是固定大小。一个文件一个Inode,文件的几乎所有属性都在inode, 文件名不在inode里面。    
+data block 随着应用类型的变化，大小也在变化。分组内部所有文件的数据块。    
+inode table保存了分组内部，所有可以使用的+不可以使用的inode    
+inode bitmap是inode对应的位图结构，和当前文件对应的inode的位置一一对应的！    
+data block数据块对应的位图结构，    
+GDT 块足描述表。分组的宏观信息。**
+
+**查找文件的时候，统一使用inode编号。    
+    
+struct inode    
+{    
+  int id;    
+  mode_t mode;    
+  uid;    
+  gdt;    
+  size;    
+    
+  data_block blocks[15]; // 指向的是数据块，数据块也可以是其它数据块。    
+}    
+    
+    
+(分布式)    
+
+目录的数据块放什么呢？
+ 当前目录下文件名和inode的映射关系**
+
+### **复习**
+
+****
+
+**Linux是开源，开源手段，不是目的。通过开源， 不同的人为之奋斗而努力的。**
+
+**Linux的发行版本，和不同版本定制的Linux。**
+
+**OS管理软硬件。**
+
+**生态丰富，文档方便**
+
+**文件路径多叉树，结构清晰，方便我们进行唯一的定位。手机进行定位的文件，只不过给你优化了的。**
+
+**重定向：进程和打开文件的关系。dup2函数。 ls--->fork---> >重定向文件里面的。**
+
+**shell就是终端，指令的指令就是一个子进程的。**
+
+**权限：人+能够做什么。 root内裤穿在外面的超人。**
+
+**粘滞位，所有人共享的一个公共目录，都可以看得，但是不能够删除的。chmod ugo+-rwx**
+
+**umask（）掩码，遮掉权限。 **
+
+**cd需要执行权限，进去。目录的读就是ls,目录的写就是创建文件的。目录就是一个文件名和一个inode进行关联起来的。**
+
+**权限都打开，文件读写执行，是文件本身的属性。删除文件是和这个文件目录的属性相关的。就是写权限就是可以删除的。**
+
+**yum配置就是配置yum软件的网址。一定在某些服务器上面的。**
+
+**进程地址空间：PCB一个属性。代码区，数据区，应该映射到物理内存哪个位置。这里是虚拟地址的。**
+
+**页表进行映射的。1.安全  2.同一映射 3.解耦**
+
+**进程控制：进程等待。1.子进程的僵尸状态   2.子进程的退出信息的。**
+
+**程序替换。进程地址空间没有变，磁盘的代码数据load到内存里面去。开始执行调度。**
+
+**shell的内建指令。**
+
+**FILE结构体。里面就是C语言的缓冲区的。**
+
+**IO的几个宏和C语言给你的rwx+的者**
+
+**文件描述符的分配规则和重定向。 dup2函数的登场。  dup2函数进行重定向的。**  
+
+**理解重定向。和刷新策略。**
+
+**经典例子1.刷新方式 2. 写时拷贝 3.刷新策略和缓冲区。**
+
+**磁盘的物理结构，盘面，磁头。 柱面找到总体一圈。磁头找到一圈。最后找到扇区。**
+
+**柱面一堆同心圆，磁道，然后就是扇区。**
+
+**文件系统，我们如何使用磁盘的存储容量信息。**
+
+**磁盘片面抽象成 一个巨大的数组，根据磁盘的容量，进程取模和算数就可以定位了的。**
+
+**OS一般是4KB,进行load内存里面。**
+
+**分区，分组。**
+
+**分组就是一个最小的文件系统。**
+
+**block root 。**
+
+**super block 。**
+
+**group 0**
+
+**Group Descriptor Table。**
+
+**Block bitmap**
+
+**Inode bitmap**
+
+**inode table**
+
+**inode table**
+
+**group 1,,,,n**
+
+**目录也是文件，它文件内容是什么呢？  文件名和inode的映射关系。**
+
+**文件面-----------inode关系相互映射。**
+
+**删除文件最好的做法就是什么都不做，不做IO操作。找到inode恢复，根据inode找到文件数据块的。**
+
+
+
+****
+
+**复习**
+
+
+
+### 软硬链接
+
+![image-20260427100451473](../picture/image-20260427100451473.png)
+
+**ln -s  旧文件的名，软链接名。 快捷方式而已的。**
+
+**ln      旧文件的名称，硬链接名**
+
+**软硬链接是否具有独立的inode。**
+
+**软链接具有独立的inode----可以当做独立的文件看待。**
+
+**硬链接没有独立的inode-->如何理解硬链接呢？  建立一个硬 链接是用来做什么的？**
+
+**硬链接根本没有独立的inode,没有创建新的文件信息。既然没有创建文件，就没有文件属性和文件信息的，你的一定是使用别人的inode可内容的。**
+
+**硬链接的本质：新增文件名和inode编号的映射关系。**
+
+**inode属性：引用计数器。硬链接数。多少文件指向我。**
+
+**一个文件真正的被删除了，真正清楚文件的属性和内容？ 文件的硬链接数==0.**
+
+
+
+**软链接：目标文件的路径内容信息。**
+
+
+
+**建立硬链接根本没有创建新文件 **
+
+**没有自己的内容和属性集合**
+
+**建立硬链接是和文件名和inode编号的映射关系**
+
+![image-20251122151005195](../picture/image-20251122151005195.png)
+
+![image-20260427100312096](../picture/image-20260427100312096.png)
+
+![image-20251122151300246](../picture/image-20251122151300246.png)
+
+
+
+**文件真正被删除就是 硬链接数变成0的是**
+
+
+
+**软件**
+
+**ln -s 目标文件 链接名**
+
+**记录文件的路径字符串**
+
+**硬**
+
+**ln 目标文件 链接名**
+
+**建立一个备份**
+
+
+
+**一个.也是文件名称**
+
+![image-20251122152457085](../picture/image-20251122152457085.png)
+
+
+
+## 5动静态库
+
+**软硬链接信息。硬链接就是增加一个文件的计算器。 硬链接就像指针一样的。**
+
+**。 和 。。的映射关系。**
+
+**文件的引用计数，变成零，文件就真正被删除了的。**
+
+**静静躺着的文件：文件系统进行管理的。**
+
+**复习前面的软硬链接。**
+
+
+
+**.a和.so结尾的动静态库。**
+
+![image-20260427143539820](../picture/image-20260427143539820.png)
+
+
+
+### gcc -c
+
+`gcc -c main.c` 的意思是：使用 GCC 编译器编译 `main.c` 源文件，但**只进行到编译（生成目标文件）为止，不进行链接**。
+
+**gcc -c 形成同名文件**
+
+![image-20260427150234686](../picture/image-20260427150234686.png)
+
+**如果我们不起给对方我们的源代码，我给你提供我们的可重定位目标二进制文件，让你来用你的代码进行链接就行。**
+
+**未来我可以给对方提供 .o（方法的实现），.h（都有什么方法）。  
+我们就尝试着将所有的“.o文件”，打一个包，给对方提供一个库文件即可！**
+
+![image-20260427150258785](../picture/image-20260427150258785.png)
+
+
+
+### 库文件的本质
+
+**库文件，多个.o → 一个文件 → 库 → 动态库和静态库！**
+
+**.o文件。二进制可重定位文件**
+
+**.o文件方法的实现 .h都有神马方法**
+
+**库的本质就是.o文件的集合**
+
+
+
+### 如何交付
+
+![image-20260427152305035](../picture/image-20260427152305035.png)
+
+
+
+### **静态库**
+
+```
+   libmymath.a:add.o sub.o                                                                                                                                                                                                                                  
+     ar -rc $@ $^
+   add.o:add.c
+     gcc -c add.c
+   sub.o:sub.c
+     gcc -c sub.c
+```
+
+
+
+```
+gcc main.c  -I ./mylib/include/  -L ./mylib/lib/ -l mymath
+```
+
+**-I:这里已经进行指明了头文件的信息了，只需要指定头文件的路径就行了的。**
+
+**-L:这里需要指明库的路径在哪里呢。**
+
+**-l: 库的路径已经指明了，接下来就是库的软件的名称了，掐头去尾的。 （静态库是 libname.a）   去掉lib和.a。**
+
+
+
+![image-20260427153629191](../picture/image-20260427153629191.png)
+
+![image-20260427154113292](../picture/image-20260427154113292.png)
+
+**拷贝到了系统文件，任然需要指定库文件的，对比线程库的使用，不是语言层面的，它是系统层面的。**
+
+![image-20260427154151665](../picture/image-20260427154151665.png)
+
+
+
+**库文件和对应的头文件**
+
+**找不到头文件的   .h**
+
+![image-20251123145851977](../picture/image-20251123145851977.png)
+
+
+
+**链接错误了 .o**
+
+**链接那个库，必须指定的很详细的**
+
+![image-20251123150156918](../picture/image-20251123150156918.png)
+
+
+
+**库名称 掐头去尾的！**
+
+![image-20251123150539638](../picture/image-20251123150539638.png)
+
+![image-20251123150615822](../picture/image-20251123150615822.png)
+
+**为什么我们写c/c+= 从来没指定呢， gcc/g++已经默认知道了的**
+
+**gcc默认动态链接 对于一个库是静态还是动态，取决于你提供的是静态还是动态。**
+
+![image-20251123151203434](../picture/image-20251123151203434.png)
+
+**拷贝进去了 还是要指明那个库的名称**
+
+**gcc mian.c -l mymath**
+
+### c语言的库文件
+
+**centos系统：头文件在/usr/include/     /usr/lib64下面的**
+
+**centos系统：c++头文件在/usr/include/c++     /usr/lib64下面的**
+
+****
+
+
+
+### **动态库**
+
+**gcc -c fPIC test.c文件**
+
+**gcc -shared -o libmymath.so sub.o add.o**  
+
+**多了一个shared  **
+
+**生成文件和静态库没啥区别的**
+
+**gcc main.c  -o math -I ./mylib/include/  -L ./mylib/lib/  -l mymath**
+
+**这里在运行的时候为什么找不到呢？**
+
+**运行的时候，需要在OS找到的。**
+
+#### 方法1
+
+**echo $ LD_LIBRARY_PATH。 **
+
+**添加到环境变量里面去的。**
+
+**export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/root/linuxx/lesson/lesson23/review/6use_dynamic/mylib/lib**
+
+![image-20260427164747301](../picture/image-20260427164747301.png)
+
+#### 方法2
+
+**/etc/ld.so.conf.d/**
+
+**配置文件的路径信息。**
+
+**ldconfig**
+
+![image-20260427165527319](../picture/image-20260427165527319.png)
+
+
+
+#### 方法3
+
+**软链接信息**
+
+
+
+
+
+![image-20260427164141660](../picture/image-20260427164141660.png)
+
+![image-20260427164035284](../picture/image-20260427164035284.png)
+
+![image-20260427164051149](../picture/image-20260427164051149.png)
+
+![image-20251123152906976](../picture/image-20251123152906976.png)
+
+
+
+
+
+![image-20251123153103648](../picture/image-20251123153103648.png)
+
+
+
+![image-20251123155045477](../picture/image-20251123155045477.png)
+
+
+
+![image-20251123155220957](../picture/image-20251123155220957.png)
+
+
+
+**这是和gcc说的， 动态库是运行的时候，OS才知道的。 你的库不再OS里面的。**
+
+**gcc -o mymath main.c -I ./mylib/include/ -L ./mylib/lib/ -l mymath**
+
+**方法1      echo $LD_LIBRARY_PATH  添加到环境变量里面**
+
+**方法2  配置文件**
+
+![image-20251123160029654](../picture/image-20251123160029654.png)
+
+**ldconfig  更新配置文件**
+
+![image-20251123182002599](../picture/image-20251123182002599.png)
+
+
+
+**方法3**
+
+![image-20251123182942240](../picture/image-20251123182942240.png)
+
+
+
+**推荐库 ncurses   图形化界面的库**
+
+**我们可以安装很多的第三方库的 仅此而已。**
+
+
+
+### 动静态库的加载总结
+
+### 动静态库的加载
+
+![image-20260427170515239](../picture/image-20260427170515239.png)
+
+**静态库：不需要加载的**
+
+​	**拷贝在哪里呢？ 代码区。未来这部分代码，必须通过相对确定的地址位置来进行访问。直接编入到可执行程序里面**
+
+**动态库：**
+
+​	**动态库中的指定函数的地址，写入到我们的可执行程序中。**
+
+​	**与位置无关的地址：start(libc.so) + 偏移地址**
+
+​	**在库中的偏移地址。  外部地址---->找到了--->映射到共享区了--->在共享区也有地址了**
+
+**进程地址空间  还能看到很多的其它资源的。内核资源，信号。动静态库，线程里面的。**
+
+
+
+**静态库：数据拷贝到代码区域，必须通过相对确定的地址位置进行访问的。就好比自己写的代码。**
+
+**动态库：动态库中的指定的函数地址，写入到我我可执行程序中！**
+
+​	** **
+
+
+
+**文件描述符**
+
+**软硬链接**
+
+**动静态库**
+
+
+
+**切换vscode**
+
+
+
+
+
+| 区域                                         | 作用                                                         | 关键点总结                                                   |
+| -------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| **Super Block**                              | 文件系统的“身份证”，保存整个文件系统的核心元数据             | 块大小、总块数、总inode数、挂载次数、挂载时间、文件系统状态等<br>超级重要！损坏了整个分区基本就废了（好在有备份superblock） |
+| **Group Descriptor Table**<br>（组描述符表） | 描述当前这个块组的情况，也同时描述所有块组的情况（多个块组共享一份） | 包含：本块组的 block bitmap 在哪、inode bitmap 在哪、inode table 在哪、空闲块数、空闲inode数等 |
+| **Block Bitmap**<br>（块位图）               | 记录本块组中哪些**数据块**已经被用了                         | 1个字节代表8个数据块，1=已用，0=空闲<br>你要新建文件，内核就来这里找0的位置 |
+| **Inode Bitmap**<br>（inode位图）            | 记录本块组中哪些**inode是否被占用                            | 同上，1=已分配，0=空闲                                       |
+| **Inode Table**<br>（inode表）               | 存放本块组所有 inode 节点（不管用没用，都预分配好了）        | 一个文件 = 一个inode<br>这里是真正的“文件元数据仓库”         |
+| **Data Blocks**<br>（数据块）                | 真正存放文件内容、目录内容的地方                             | 普通文件内容就在这里<br>目录的内容也是在这里（目录也是文件） |
+
+
+
+## code
+
+### 字符级文件操作
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+
+#define FINE_NAME  "log.txt"
+
+int main()
+{ 
+  // r:read读方式打开文件必须存在的，w:write,a:append，写和追加文件可以不存在的。 w:write文件存在会清空文件的内容的
+  // r+:read读写追加，文件必须存在的。w+:write,文件不存在则创建，会覆盖文件的内容。a+:append,文件不存在则创建，文件的内容是追加到文件的后面的。
+  // rb:二进制读，wb:二进制写，ab:二进制追加的
+
+  //FILE* fp = fopen(FINE_NAME, "r"); 
+  FILE* fp = fopen(FINE_NAME, "w+"); 
+
+  if(fp == NULL)
+  {
+    perror("fopen");
+    return 1;
+  }
+
+  int cnt = 10;
+  while(cnt)
+  {
+    int ret = fputc('a', fp);
+    printf("%d\n", ret);
+    --cnt;
+  }
+
+// 文件指针，执行开头的位置
+  rewind(fp); 
+  cnt = 10;
+
+  while(cnt)
+  {
+    int ch = fgetc(fp);
+    int ret = putchar(ch);
+    printf("%d\n", ret);
+    --cnt;
+  }
+  printf("\n");
+
+  fclose(fp);
+  return 0;
+}
+
+```
+
+**r:打开文件，文件必须存在的**
+
+**w:打开文件，文件可以不存在的，每次都是重新写入的。（数据会清零的）(这就是为什么会存在a模式的)**
+
+**a:打开文件，文件可以不存在的，每次都是追加到文件的末尾方式的。**
+
+**r+:读写追加，文件必须存在的**
+
+**w+:读写追加， 文件可以不存在的， 每次都是重新写入**
+
+**a+:读写追加，文件可以不存在的，每次都是新的添加**
+
+**rb,wb,ab 二进制再说嘛的**
+
+
+
+### 字符串级文件操作
+
+```c
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdlib.h>
 
-int main(void)
+#define FINE_NAME  "log.txt"
+
+int main()
+{ 
+  // r:read读方式打开文件必须存在的，w:write,a:append，写和追加文件可以不存在的。 w:write文件存在会清空文件的内容的
+  // r+:read读写追加，文件必须存在的。w+:write,文件不存在则创建，会覆盖文件的内容。a+:append,文件不存在则创建，文件的内容是追加到文件的后面的。
+  // rb:二进制读，wb:二进制写，ab:二进制追加的
+
+  FILE* fp = fopen(FINE_NAME, "r+"); 
+
+  if(fp == NULL)
+  {
+    perror("fopen");
+    return 1;
+  }
+
+  int cnt = 10;
+  while(cnt)
+  {
+    fputs("hello:lic\n", fp);
+    --cnt;
+  }
+  
+  char buffer[1024] = {0};
+  rewind(fp);
+
+  // fgets:1.会读取换行的，并且在末尾放\0的。
+  while(fgets(buffer, sizeof buffer, fp) != NULL)
+  {
+    printf("%s", buffer);
+    printf("%zd\n", strlen(buffer));
+  }
+
+
+
+  fclose(fp);
+  return 0;
+}
+
+```
+
+
+
+### 格式化文件操作
+
+**fprintf函数，好用的。**
+
+```c
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdlib.h>
+
+#define FINE_NAME  "log.txt"
+
+int main()
+{ 
+  // r:read读方式打开文件必须存在的，w:write,a:append，写和追加文件可以不存在的。 w:write文件存在会清空文件的内容的
+  // r+:read读写追加，文件必须存在的。w+:write,文件不存在则创建，会覆盖文件的内容。a+:append,文件不存在则创建，文件的内容是追加到文件的后面的。
+  // rb:二进制读，wb:二进制写，ab:二进制追加的
+
+  FILE* fp = fopen(FINE_NAME, "r+"); 
+
+  if(fp == NULL)
+  {
+    perror("fopen");
+    return 1;
+  }
+
+  int cnt = 10;
+  while(cnt)
+  {
+    fprintf(fp, "hello lic : %d\n", cnt--);
+  }
+  
+  char buffer[1024] = {0};
+  rewind(fp);
+
+  // fgets:1.会读取换行的，并且在末尾放\0的。
+  while(fgets(buffer, sizeof buffer, fp) != NULL)
+  {
+    printf("%s", buffer);
+    printf("%zd\n", strlen(buffer));
+  }
+
+  fclose(fp);
+  return 0;
+}
+
+```
+
+
+
+### 二进制读取 写入
+
+```c
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdlib.h>
+
+#define FINE_NAME  "log.txt"
+
+int main()
+{ 
+  // r:read读方式打开文件必须存在的，w:write,a:append，写和追加文件可以不存在的。 w:write文件存在会清空文件的内容的
+  // r+:read读写追加，文件必须存在的。w+:write,文件不存在则创建，会覆盖文件的内容。a+:append,文件不存在则创建，文件的内容是追加到文件的后面的。
+  // rb:二进制读，wb:二进制写，ab:二进制追加的
+
+  FILE* fp = fopen(FINE_NAME, "rb"); 
+
+  if(fp == NULL)
+  {
+    perror("fopen");
+    return 1;
+  }
+
+#if 0
+  int arr[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+
+  int cnt = 10;
+  while(cnt)
+  {
+    fwrite(arr, sizeof(int), sizeof(arr) / sizeof(int), fp);
+    --cnt;
+  }
+  
+#else 
+ int arr[10] = {0};
+ 
+ size_t ret = fread(arr, sizeof(int), sizeof(arr) / sizeof(int), fp);
+ if(ret < 0)
+ {
+  perror("fread");
+  return 1;
+ }
+
+ for(int i = 0; i < 10; ++i)
+ {
+   printf("%d\n", *(arr + i));
+ }
+
+#endif
+
+  fclose(fp);
+  return 0;
+}
+
+```
+
+
+
+
+
+### 总结
+
+```c
+// 格式化写文件
+fprintf(fp, "%d %s\n", num, str);
+
+// 格式化读文件
+fscanf(fp, "%d %s", &num, str);
+
+// 按行读文件
+fgets(buf, sizeof(buf), fp);
+
+// 写字符串到文件
+fputs(str, fp);
+
+// 二进制读文件
+fread(buf, size, count, fp);
+
+// 二进制写文件
+fwrite(buf, size, count, fp);
+
+// 关闭文件
+fclose(fp);
+```
+
+
+
+### 几个宏的使用
+
+```c
+#include <stdio.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+
+int main()
 {
-    const char *path = "temporary.txt";
-    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0)
+  umask(022);
+  int fd = open("log.txt", O_RDWR | O_CREAT | O_APPEND, 0666);
+  if(fd == -1)
+  {
+    perror("open");
+    return 1;
+  }
+
+  const char* name = "lichermionex-----------linuxxxx\n";
+  int cnt = 10;
+  while(cnt)
+  {
+    ssize_t s = write(fd, name, strlen(name));
+    if(s < 0)
     {
-        perror("open");
-        return 1;
+      perror("write");
+      return 1;
+    }
+    --cnt;
+  }
+
+  lseek(fd, 0, SEEK_SET);
+
+  char buferr[64] = {0};
+  for(int i = 0; i < 10; ++i)
+  {
+   ssize_t n = read(fd, buferr, sizeof buferr);
+   if(n > 0)
+   {
+     buferr[n] = 0;
+     printf("%s\n", buferr);
+   }
+  }
+
+  close(fd);
+  return 0;
+}
+
+```
+
+
+
+### 重定向
+
+```c
+#include <stdio.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+
+#define METHON 2
+#define OPT 2
+
+
+int main()
+{
+  if(METHON == 1)
+  {
+#if OPT == 0
+    close(0);
+
+#elif OPT == 1
+    close(1);
+
+#elif OPT == 2
+    close(2);
+
+#endif
+    umask(022);
+    int fd = open("log.txt1", O_RDWR | O_APPEND | O_CREAT, 0666);
+    if(fd == -1)
+    {
+      perror("open");
+      return 1;
     }
 
-    const char message[] = "still available through fd\n";
-    if (write(fd, message, sizeof(message) - 1) !=
-        (ssize_t)(sizeof(message) - 1))
+    printf("fd:%d\n", fd);
+  }
+  else 
+  {
+    umask(022);
+    int fd = open("log.txt1", O_RDWR | O_APPEND | O_CREAT, 0666);
+    if(fd == -1)
     {
-        perror("write");
-        close(fd);
-        return 1;
+      perror("open");
+      return 1;
     }
 
-    if (unlink(path) < 0)
-    {
-        perror("unlink");
-        close(fd);
-        return 1;
-    }
-
-    if (lseek(fd, 0, SEEK_SET) < 0)
-    {
-        perror("lseek");
-        close(fd);
-        return 1;
-    }
-
-    char buffer[128];
+#if OPT == 0
+    dup2(fd, 0);
+    char buffer[1024] = {0};
     ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
-    if (n < 0)
+    if(n > 0)
     {
-        perror("read");
-        close(fd);
-        return 1;
+      buffer[n] = 0;
+    }
+    printf("%s\n", buffer);
+
+#elif OPT == 1
+    dup2(fd, 1);
+    const char* name = "lichermionexTTTTTTTTTTTTT\n";
+    write(fd, name, strlen(name));
+
+#elif OPT == 2
+    dup2(fd, 2);
+    const char* name = "lichermionex---erron\n";
+    write(fd, name, strlen(name));
+
+#endif
+    close(fd);
+  }
+
+  return 0;
+}
+
+```
+
+
+
+### shell重定向
+
+```c
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <assert.h>
+#include <ctype.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <fcntl.h>
+#include <errno.h>
+
+#define NUM 1024
+#define OPT_NUM 64
+
+#define NONE_REDIR   0
+#define INPUT_REDIR  1
+#define OUTPUT_REDIR 2
+#define APPEND_REDIR 3
+
+int redirType = NONE_REDIR;
+char* redirFile = NULL;
+
+int lastcode = 0;
+int lastsig = 0;
+
+char linecommand[NUM];
+char* myargv[OPT_NUM];
+
+#define trimSpace(start) do{\
+  while(isspace(*start)) ++start;\
+}while(0)
+
+void commandCheck(char* command)
+{
+  assert(command != NULL);
+  char* start = command;
+  char* end = command + strlen(command);
+
+  while(start < end)
+  {
+    if(*start == '>')
+    {
+        *start = '\0';
+        start++;
+        if(*start == '>')
+        {
+          redirType = APPEND_REDIR; // 追加重定向
+          start++;
+        }
+        else 
+        {
+          redirType = OUTPUT_REDIR; // 输出重定向
+        }
+      
+        // 重定向的文件
+        trimSpace(start);
+        redirFile = start;
+        break;
+    }
+    else if(*start == '<')
+    {
+      *start = '\0';
+      start++;
+      trimSpace(start);
+      redirType = INPUT_REDIR;
+      redirFile = start;
+      break; 
+    }
+    else 
+    {
+      ++start;
+    }
+  }
+}
+
+int main()
+{
+// 这里的重定向和shell的实现就是多了一个字符串解析而言
+  while(1)
+  {
+    redirType = NONE_REDIR;
+    redirFile = NULL;
+    lastcode = 0;
+    lastsig = 0;
+    errno = 0;
+    printf("newshell:");
+    fflush(stdout);
+   
+    // 细节，它最大读取 sizeof(linecommand)-1个字符串，自动补上\0;
+    char* s = fgets(linecommand, sizeof(linecommand), stdin);
+    assert(s != NULL);
+    (void)s;
+
+
+    // ls -a -b \n, 这里清除\n的
+    linecommand[strlen(linecommand) - 1] = 0;
+  #if 0
+    printf("%s\n", linecommand);
+  #endif
+
+    // 检查命令的定向方式
+    commandCheck(linecommand);
+
+    myargv[0] = strtok(linecommand, " ");
+    if(myargv[0] == NULL)
+    {
+      continue;
     }
 
-    buffer[n] = '\0';
-    fputs(buffer, stdout);
-    close(fd);
-    return 0;
+    int i = 1;
+
+    while((myargv[i++] = strtok(NULL, " ")) != NULL)
+    {
+      ;
+    }
+
+
+    pid_t id = fork();
+    assert(id != -1);
+    if(id == 0)
+    {
+      switch(redirType)
+      {
+        case NONE_REDIR: break;
+        case INPUT_REDIR:
+        {
+            int fd = open(redirFile, O_RDONLY);
+            if(fd < 0)
+            {
+              perror("open");
+              return 1;
+            }
+            dup2(fd, 0);
+            break;
+        }
+        case OUTPUT_REDIR:
+        case APPEND_REDIR:
+        {
+          umask(0);
+          int flag = O_WRONLY | O_CREAT;
+          
+          if(redirType == APPEND_REDIR)
+            flag |= O_APPEND;
+          else 
+            flag |= O_TRUNC;
+          
+          int fd = open(redirFile, flag, 0666);
+          if(fd < 0)
+          {
+            perror("open");
+            return 1;
+          }
+          
+          dup2(fd, 1);
+          break;
+        }
+        default: printf("BUG?\n");
+          break;
+      }
+      
+      execvp(myargv[0], myargv);
+      perror("execvp");
+      _exit(127);
+    }
+    
+    int status = 0;
+    pid_t ret = waitpid(id, &status, 0);
+    assert(ret > 0);
+    (void)ret;
+    
+    lastcode = (status>>8)&0xff;
+    lastsig = status & 0x7f;
+  }
+
+  return 0;
 }
 ```
 
-这种“名字消失、打开对象仍存在”的语义可用于安全临时文件等场景。
 
-### 5.5 硬链接
 
-创建硬链接：
 
-```bash
-$ ln original.txt another-name.txt
-```
 
-硬链接的本质是在目录中增加一个新的名字，让它指向同一个 inode。
 
 
-特点：
 
-- 两个名字地位对等，通常无法区分谁是“原文件”；
-- 删除其中一个名字，不影响通过另一个名字访问数据；
-- inode 的硬链接计数会增加；
-- 通常不能跨文件系统创建，因为 inode 编号只在对应文件系统内有意义；
-- 普通用户通常不能为目录创建硬链接，以避免目录树出现复杂环路。
 
-硬链接不是独立备份：多个名字指向的是同一份文件内容，修改任意一个名字看到的内容，其他名字也会看到变化。
 
-### 5.6 符号链接（软链接）
 
-创建符号链接：
 
-```bash
-$ ln -s original.txt shortcut.txt
-```
 
-符号链接是独立的文件，有自己的 inode。它的内容是一个目标路径字符串。
 
 
-特点：
 
-- 可以跨文件系统；
-- 可以指向目录；
-- 目标被移动或删除后，链接可能悬空；
-- 相对符号链接的目标路径相对于“符号链接所在目录”解析，而不是相对于创建命令时的当前目录；
-- 访问符号链接时，内核继续解析它保存的目标路径。
 
-### 5.7 软链接与硬链接对比
-
-| 对比项 | 硬链接 | 符号链接 |
-|---|---|---|
-| inode | 与目标共享同一个 inode | 拥有独立 inode |
-| 保存内容 | 新目录项指向同一 inode | 保存目标路径字符串 |
-| 跨文件系统 | 通常不可以 | 可以 |
-| 指向目录 | 普通用户通常不可以 | 可以 |
-| 目标名字删除后 | 只要仍有其他硬链接，内容仍可访问 | 可能成为悬空链接 |
-| 是否独立备份 | 否 | 否 |
-
-### 5.8 常用观察命令
-
-```bash
-# 查看 inode 编号和详细属性
-ls -li file
-stat file
-
-# 创建硬链接与符号链接
-ln source hard-link
-ln -s source symbolic-link
-
-# 查看文件系统与块设备
-df -T
-lsblk -f
-
-# 查看文件占用的数据块
-du -h file
-```
-
-### 5.9 本节小结
-
-- 块设备提供逻辑块，文件系统在其上组织文件与目录；
-- inode 保存大部分元数据，但通常不保存文件名；
-- 目录项负责把文件名映射到 inode；
-- `unlink()` 删除目录项，真正回收还要等待链接计数和打开引用满足条件；
-- 硬链接共享 inode，符号链接保存目标路径。
-
----
-
-## 6. 静态库与动态库
-
-### 6.1 从源文件到可执行文件
-
-典型构建流程可以分为：
-
-1. 预处理：展开头文件、宏和条件编译；
-2. 编译：把预处理结果转换为汇编；
-3. 汇编：生成可重定位目标文件 `.o`；
-4. 链接：解析符号和重定位，生成可执行文件或共享库。
-
-```bash
-# 只编译并汇编，不进行最终链接
-$ gcc -Wall -Wextra -c add.c -o add.o
-```
-
-
-头文件主要提供函数声明、类型和宏；目标文件提供已编译的实现。库把一组可复用目标代码组织起来，便于交付和链接。
-
-### 6.2 静态库
-
-Linux 静态库通常命名为 `libname.a`，本质上是多个目标文件组成的归档。
-
-
-创建静态库：
-
-```bash
-$ gcc -Wall -Wextra -c add.c sub.c
-$ ar rcs libmymath.a add.o sub.o
-```
-
-使用静态库：
-
-```bash
-$ gcc main.c -I./mylib/include -L./mylib/lib -lmymath -o math_app
-```
-
-选项含义：
-
-| 选项 | 含义 |
-|---|---|
-| `-I DIR` | 添加头文件搜索目录 |
-| `-L DIR` | 添加链接阶段的库搜索目录 |
-| `-l NAME` | 链接 `libNAME.so` 或 `libNAME.a` |
-
-`-lmymath` 会去掉文件名的前缀 `lib` 和后缀 `.a`/`.so`。链接器通常按命令行从左到右处理输入，因此依赖某个库的目标文件或源文件一般应放在对应 `-l` 选项之前。
-
-静态链接时，链接器从归档中取出解决未定义符号所需的目标模块，并把相应代码并入最终程序，不一定复制整个静态库。
-
-优点：
-
-- 部署时不依赖目标机器存在对应 `.so`；
-- 运行环境更容易固定。
-
-代价：
-
-- 可执行文件通常更大；
-- 多个进程可能各自包含相同库代码；
-- 修复库问题后通常需要重新链接和发布程序；
-- 某些系统功能仍可能依赖运行时组件，并非使用 `-static` 就能在所有环境完全独立。
-
-### 6.3 动态库
-
-Linux 共享库通常命名为 `libname.so`。创建共享库时，目标文件一般要使用位置无关代码：
-
-```bash
-$ gcc -Wall -Wextra -fPIC -c add.c sub.c
-$ gcc -shared -o libmymath.so add.o sub.o
-```
-
-链接应用：
-
-```bash
-$ gcc main.c -I./mylib/include -L./mylib/lib -lmymath -o math_app
-```
-
-链接阶段只解决“需要哪个共享库和哪些符号”。运行时，动态加载器还必须能找到 `libmymath.so`。
-
-
-动态库的特点：
-
-- 可执行文件中不直接包含所有库实现；
-- 启动或首次调用相关符号时由动态链接机制完成加载与解析；
-- 只读代码页可被多个进程共享；
-- 库可以独立升级，但必须考虑 ABI 兼容和版本管理；
-- 程序运行依赖正确的库搜索路径和版本。
-
-### 6.4 运行时如何找到动态库
-
-常见方式按适用场景划分：
-
-| 方式 | 适合场景 | 注意点 |
-|---|---|---|
-| 系统标准目录 | 系统级已安装库 | 由发行版和包管理器维护 |
-| `ldconfig` 配置 | 管理员安装的系统共享库 | 在 `/etc/ld.so.conf` 或其包含目录配置后更新缓存 |
-| `RUNPATH`/`RPATH` | 随应用部署的私有库 | 可在链接时写入，常配合 `$ORIGIN` 使用 |
-| `LD_LIBRARY_PATH` | 临时测试和开发 | 会影响当前环境的加载顺序，不宜作为通用生产部署方案 |
-
-例如，把库放在可执行文件旁的 `lib` 目录：
-
-```bash
-$ gcc main.c -L./lib -lmymath \
-      -Wl,-rpath,'$ORIGIN/lib' \
-      -o math_app
-```
-
-`$ORIGIN` 由动态加载器解释为可执行文件所在目录。外层使用单引号，避免 Shell 提前展开 `$ORIGIN`。
-
-仅创建符号链接并不能自动增加新的搜索目录。符号链接只有位于动态加载器已经搜索的目录中，或者被已有搜索路径引用时才有效。
-
-### 6.5 动态库排查命令
-
-```bash
-# 查看程序依赖的共享库及解析结果
-ldd ./math_app
-
-# 查看 ELF 动态段，包括 NEEDED、RPATH、RUNPATH
-readelf -d ./math_app
-
-# 查看动态符号
-nm -D ./libmymath.so
-
-# 临时增加运行时搜索目录
-LD_LIBRARY_PATH=./mylib/lib ./math_app
-```
-
-安全场景中要谨慎使用 `ldd` 检查不可信可执行文件；可以优先通过 `readelf` 等静态分析工具查看依赖信息。
-
-### 6.6 静态库与动态库对比
-
-| 对比项 | 静态库 `.a` | 动态库 `.so` |
-|---|---|---|
-| 链接结果 | 所需目标代码并入可执行文件 | 可执行文件记录共享库依赖 |
-| 运行时是否需要库文件 | 通常不需要对应 `.a` | 需要找到兼容的 `.so` |
-| 可执行文件大小 | 通常较大 | 通常较小 |
-| 代码页共享 | 不同程序通常各有副本 | 可在进程间共享只读映射 |
-| 库升级 | 通常重新链接应用 | ABI 兼容时可独立升级 |
-| 部署复杂度 | 依赖更少 | 需要管理搜索路径与版本 |
-
-
-实际使用哪个方案，需要综合部署环境、ABI 稳定性、文件大小、安全更新和许可证要求，而不是简单判断哪一种“绝对更好”。
-
-### 6.7 常见错误
-
-1. **把头文件当作实现**：头文件通常只有声明，链接仍需要目标文件或库；
-2. **只设置 `-L`，忘记 `-l`**：前者增加目录，后者指定具体库；
-3. **把链接路径和运行路径混为一谈**：链接器能找到 `.so`，不代表运行时加载器也能找到；
-4. **共享库忘记 `-fPIC`**：某些平台可能链接失败或产生不理想的重定位；
-5. **库参数顺序错误**：静态链接时尤其容易出现未定义引用；
-6. **随意修改系统库或全局搜索路径**：可能影响其他程序，应优先采用包管理或应用私有路径；
-7. **认为硬链接或软链接就是备份**：它们都不能替代独立副本和可靠备份策略。
-
-### 6.8 本节小结
-
-- `.o` 是可重定位目标文件，库是可复用目标代码的组织方式；
-- 静态库把所需代码并入最终程序；
-- 动态库在运行时由动态加载器定位和映射；
-- `-I` 管头文件，`-L` 管链接搜索目录，`-l` 指定库；
-- 链接时能找到动态库，不等于运行时也能找到；
-- 动态库部署需要管理搜索路径、ABI 和版本。
-
----
-
-## 7. 全文总结
-
-### 7.1 基础 I/O 的完整主线
-
-```text
-应用程序
-  |
-  | C 标准 I/O：FILE *、缓冲、格式化
-  | POSIX I/O：fd、read/write、dup2
-  v
-进程文件描述符表
-  |
-  v
-打开文件描述：偏移量、状态标志
-  |
-  v
-inode/具体文件对象
-  |
-  v
-文件系统与内核缓存
-  |
-  v
-块设备与持久化存储
-```
-
-上层接口可以变化，但所有真实设备和磁盘访问最终都要由操作系统协调。
-
-### 7.2 核心接口速查
-
-| 接口 | 作用 | 成功结果 | 易错点 |
-|---|---|---|---|
-| `fopen()` | 打开标准 I/O 流 | 返回 `FILE *` | `w` 会清空，`a` 强制追加 |
-| `fread()` | 按元素读取 | 返回元素数 | 返回值是 `size_t`，不会小于 0 |
-| `fflush()` | 刷新用户态输出缓冲 | 返回 0 | 不保证数据已经落盘 |
-| `open()` | 打开/创建文件 | 返回 fd | `O_CREAT` 时要传 mode，权限还受 `umask` 影响 |
-| `read()` | 从 fd 读取 | 返回字节数 | 0 表示 EOF，-1 才是错误 |
-| `write()` | 向 fd 写入 | 返回字节数 | 必须处理部分写入和 `EINTR` |
-| `lseek()` | 调整文件偏移 | 返回新偏移 | 管道、套接字通常不可定位 |
-| `dup2()` | 复制描述符到指定编号 | 返回 `newfd` | 参数顺序是 `oldfd, newfd` |
-| `fsync()` | 请求同步文件持久化状态 | 返回 0 | 与 `fflush()` 分属不同层次 |
-| `unlink()` | 删除目录项 | 返回 0 | 已打开文件可能仍然可访问 |
-
-### 7.3 五组最容易混淆的概念
-
-#### `FILE *` 与文件描述符
-
-- `FILE *`：C 标准库流，带缓冲和流状态；
-- `fd`：进程文件描述符表中的整数索引；
-- 可以通过 `fileno(stream)` 获取流的底层描述符，但不要绕过标准库随意混合读写而忽略缓冲同步规则。
-
-#### 文件描述符与打开文件描述
-
-- 文件描述符是进程中的整数槽位；
-- 打开文件描述保存偏移量和文件状态标志；
-- 多个 fd 可以引用同一个打开文件描述。
-
-#### `fflush()` 与 `fsync()`
-
-- `fflush()`：用户态标准 I/O 缓冲 → 内核；
-- `fsync()`：内核 → 持久化设备语义；
-- 只调用其中一个不能替代另一个。
-
-#### 硬链接与符号链接
-
-- 硬链接：新的目录项指向同一个 inode；
-- 符号链接：独立文件，保存目标路径；
-- 两者都不等于独立备份。
-
-#### 链接阶段与运行阶段
-
-- `-L` 和 `-l` 解决构建时的库查找和符号解析；
-- 动态加载器的搜索规则解决程序运行时如何找到 `.so`；
-- 两个阶段的搜索路径并不自动相同。
-
-### 7.4 常用命令清单
-
-```bash
-# 文件属性、inode 和打开描述符
-stat file
-ls -li file
-ls -l /proc/<pid>/fd
-
-# 跟踪系统调用
-strace -e trace=openat,read,write,close,dup2 ./program
-
-# 查看进程打开的文件
-lsof -p <pid>
-
-# 文件系统和块设备
-df -T
-lsblk -f
-
-# 目标文件、静态库和 ELF 依赖
-file app libmymath.a libmymath.so
-ar t libmymath.a
-nm libmymath.a
-readelf -d app
-ldd app
-```
-
-### 7.5 编程检查清单
-
-编写 I/O 程序时，可以逐项检查：
-
-- 是否检查了 `fopen()`、`open()`、`read()`、`write()`、`dup2()` 的返回值；
-- 是否区分了 EOF、部分成功和真正错误；
-- 是否处理 `EINTR`，非阻塞场景是否处理 `EAGAIN`；
-- 是否在 `O_CREAT` 时提供合理的 mode，并理解 `umask`；
-- 是否在所有错误路径关闭不再需要的描述符；
-- 是否为不应跨 `exec` 继承的描述符设置 `O_CLOEXEC` 或 `FD_CLOEXEC`；
-- 是否正确理解 `dup2(oldfd, newfd)` 的参数方向；
-- `fork()` 前是否存在尚未刷新的标准 I/O 缓冲；
-- 业务需要的是“提交给内核”还是“断电后可恢复”；
-- 删除文件时是否考虑硬链接和仍然打开的引用；
-- 动态库的构建路径与运行时搜索路径是否都已配置；
-- 是否把符号链接或硬链接误当成独立备份。
-
-### 7.6 最终结论
-
-Linux 基础 I/O 可以归纳为四层关系：
-
-1. **接口层**：`FILE *` 提供标准 I/O，fd 提供系统级统一接口；
-2. **进程层**：文件描述符表把整数 fd 映射到打开文件描述，`dup2()` 通过修改映射实现重定向；
-3. **文件系统层**：目录项负责名字，inode 负责元数据，数据块负责内容；
-4. **构建与运行层**：静态库在链接时合入代码，动态库在运行时被加载和解析。
-
-真正掌握基础 I/O，不只是记住函数名称，而是能回答三个问题：数据当前在哪一层、哪个对象持有它、下一步操作改变的是描述符映射、内核缓存，还是磁盘上的文件系统结构。建立这套分层模型后，重定向、管道、Shell、日志系统、文件持久化和库加载都会更容易理解。
-
-> 发布文章时，请确保 `picture` 目录与 Markdown 文件保持正确的相对路径，否则文中的配图可能无法显示。

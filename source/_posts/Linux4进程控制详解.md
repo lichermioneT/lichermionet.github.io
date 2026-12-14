@@ -15,873 +15,2023 @@ order: 5
 permalink: "2026/08/20/Linux进程控制详解/"
 ---
 
-Linux进程控制可以概括为一条主线：父进程用`fork`创建子进程，子进程用`exec`装入新程序，进程用`exit`或`_exit`终止，父进程再用`wait/waitpid`回收退出状态。Shell启动外部命令、服务器派生工作进程和测试框架运行子任务，都建立在这条主线上。
+# BIT.4_Linux进程控制.pdf
 
-本文系统解释`fork`的两次返回与写时拷贝、进程退出和标准I/O缓冲、僵尸进程、等待状态宏、阻塞与非阻塞等待、exec函数族、环境变量和简易Shell执行流程，并给出一份严格检查错误的完整示例。
+##  1进程创建
 
-<!-- more -->
+### 初始fork函数
 
-## 一、进程控制的整体流程
+**认识fork函数**
 
-典型父子进程关系：
+**分配新的内存块和内核数据结构给子进程 **
 
-```text
-父进程
-  |
-  +-- fork() ------------------+
-  |                            |
-父进程分支                   子进程分支
-  |                            |
-waitpid()                  exec...()
-  |                            |
-获取退出原因               运行新程序
-  |                            |
-回收子进程                 exit/_exit
-```
+**将父进程部分数据结构内容拷贝至子进程 **
 
-四类接口各有职责：
+**添加子进程到系统进程列表当中 **
 
-|接口|职责|
-|---|---|
-|`fork`|创建新的进程执行流|
-|`exec`函数族|在当前进程中装入新程序|
-|`exit/_exit`|终止当前进程|
-|`wait/waitpid`|父进程等待并回收子进程|
+**fork返回，开始调度器调度**
 
-`fork`和`exec`分离，使父进程能在两者之间完成重定向、管道、权限调整和文件描述符设置，这正是Shell构建命令执行环境的基础。
+![image-20260421095026226](../picture/image-20260421095026226.png)
 
-## 二、fork创建进程
 
-### 2.1 函数原型
 
-```c
-#include <sys/types.h>
-#include <unistd.h>
+### fork返回值
 
-pid_t fork(void);
-```
+**fork的返回值  已经进行了写时拷贝了，这也是用来分流的关键用法。**
 
-返回值：
+​	**fork之后代码共享，两个执行流。**
 
-- 父进程中返回子进程PID，大于0；
-- 子进程中返回0；
-- 创建失败返回`-1`，并设置`errno`。
+**1一个函数两个返回值 **
 
-### 2.2 为什么一次调用返回两次
+**return之前 已经有两个执行流了**
 
-调用前只有父进程；内核创建子进程后，父子都从`fork`返回点继续执行，但得到不同返回值：
+![image-20260421095402471](../picture/image-20260421095402471.png)
 
-```c
-pid_t pid = fork();
+**2如何理解fork返回之后， 给父进程返回子进程的pid，给子进程返回 0？  父亲 ： 孩子 == 1 ： n。 唯一性**
 
-if (pid == -1)
-{
-    perror("fork");
-}
-else if (pid == 0)
-{
-    printf("child: pid=%ld\n", (long)getpid());
-}
-else
-{
-    printf("parent: child=%ld\n", (long)pid);
-}
-```
+**fork返回的时候已经开始分流的。返回的时候，写时拷贝的。**
 
-输出先后不固定。父子谁先运行由调度器、系统负载和阻塞状态决定，不能依赖某次观察到的顺序。
 
-### 2.3 fork前后代码
 
-```c
-printf("before\n");
-pid_t pid = fork();
-printf("after\n");
-```
+**3 同一个id两个值，if eles同时执行的 **
 
-若输出已及时写到终端，`before`通常一次，`after`两次。若`before`留在用户态标准I/O缓冲区，`fork`会复制缓冲状态，父子后续都刷新时可能看到重复内容。
 
-稳妥做法是在`fork`前：
 
-```c
-if (fflush(NULL) == EOF)
-{
-    // 处理刷新失败
-}
-```
+![image-20251117152651484](../picture/image-20251117152651484.png)
 
-或者让完整行在交互终端中刷新，但不能只依赖终端行缓冲，因为重定向后缓冲模式可能变化。
+### **复习**
 
-## 三、fork后父子拥有什么
+**系统级别的环境变量，适用不同的场景 。 全局环境变量具有全局属性的。 子进程可以继承下去的。**
 
-### 3.1 虚拟地址空间
+**echo  内置指令**
 
-逻辑上，子进程获得父进程地址空间的快照，包括：
+**命令行参数， 根据不同的选项执行不同的功能。 命令行参数 **
 
-- 代码；
-- 全局和静态数据；
-- 堆；
-- 栈；
-- C库状态。
+**环境变量表  getenv  main函数  extern char* environ**
 
-父子是独立进程，之后修改普通变量互不直接影响。
+**进程地址空间 ： 先见见现象， 地址一样，值不一样。这里是虚拟地址。进程地址空间。**
 
-### 3.2 写时拷贝
+**OS让进程感觉自己独享空间，设计理念。 进程并不知道进程的关系，进程的独立性。**
 
-现代系统不会在`fork`瞬间复制全部物理内存。父子页表先指向相同物理页，并把可写页标记为写时拷贝：
+**进程地址空间的管理：本质就是一堆的刻度管理(刻度在PCB里面的)。mm_struct管理起来的。_start  _end管理**
 
-1. 只读期间共享物理页；
-2. 一方写入触发缺页异常；
-3. 内核复制相应页；
-4. 写入方改自己的副本。
 
-这降低了“fork后立即exec”场景的成本，但页表复制、内核对象和大进程的内存管理仍有开销，不能认为`fork`完全免费。
 
-### 3.3 文件描述符
+![image-20251117153949294](../picture/image-20251117153949294.png)
 
-子进程继承父进程打开的文件描述符副本。父子描述符通常引用同一个内核打开文件描述，因而可能共享：
+**虚拟地址空间也是需要管理起来的。mm_struct进行管理的。**
 
-- 文件偏移；
-- 文件状态标志；
-- 管道或套接字端点。
+**页表映射数据**
 
-描述符表项本身属于各自进程，关闭父进程的描述符不会直接删除子进程表项；只有最后一个引用关闭后，内核对象才真正释放。
+![image-20251117154217053](../picture/image-20251117154217053.png)
 
-这既支持重定向和管道，也可能造成：
 
-- 多进程输出交错；
-- 文件偏移竞争；
-- 忘记关闭管道端点导致读端永远等不到EOF；
-- 敏感描述符意外跨exec泄露。
 
-### 3.4 继承与不继承
+**写实拷贝**
 
-子进程会继承许多进程属性，但PID、父PID、部分计时和待处理信号等不同。具体规则应查看`man 2 fork`，不要只记“父进程完全复制了一份”。
+![image-20251117154249327](../picture/image-20251117154249327.png)
 
-## 四、fork失败
 
-常见原因：
 
-- 用户进程数达到`RLIMIT_NPROC`；
-- 系统级线程或进程资源不足；
-- PID相关资源耗尽；
-- 内存不足以创建所需内核结构或页表；
-- 容器、cgroup或服务管理器设置限制。
+**进程地址空间的意义**
 
-正确处理：
+![image-20251117154334952](../picture/image-20251117154334952.png)
+
+
+
+**mm_struct 的初始化 就是你编译好的代码的地址，已经可以初始化的数据 可以有地址的数据。栈区等加载到内存在进行初始化的**
+
+**两套地址 **
+
+![image-20251117154551280](../picture/image-20251117154551280.png)
+
+ ![image-20260119112735213](../picture/image-20260119112735213.png)
+
+**进程创建**
+
+![image-20251117154943083](../picture/image-20251117154943083.png)
+
+
+
+![image-20251117154952150](../picture/image-20251117154952150.png)
+
+
+
+### **写时拷贝**
+
+![image-20251117155238076](../picture/image-20251117155238076.png)
+
+**创建子进程：继承父业，实现新的梦想。**
+
+
+
+## 2进程终止
+
+### return, exit, _exit
+
+![image-20260421105922758](../picture/image-20260421105922758.png)
+
+![image-20260421141614980](../picture/image-20260421141614980.png)
+
+**0表示成功，!0表示失败。不同的零，需要标识不同的错误信息，不同的错误描述码。**
+
+**return 0**
 
 ```c
-pid_t pid = fork();
-if (pid == -1)
+#include <stdio.h>
+#include <string.h>
+int main()
 {
-    perror("fork");
-    return 1;
+	for(int i = 0; i < 200; ++i)
+    {
+        printf("%d : %s \n", i, strerror(i));
+    }
+
+	// 进程的退出码，用于标定进程是否正确退出成功。
+	return 0
 }
 ```
 
-不能在失败后继续把当前进程当作父进程分支执行。
+**?是shell的一个变量，永远记录最近一个进程的退出码，main--->return**
 
-## 五、多线程程序中的fork
+**echo $?**
 
-多线程进程调用`fork`后，子进程中只保留调用`fork`的线程，其他线程消失，但它们可能在fork瞬间持有互斥锁。
+![image-20251117160719884](../picture/image-20251117160719884.png)
 
-从`fork`返回到`exec`之前，子进程可安全调用的函数受到严格限制，通常只能使用异步信号安全函数。`malloc`、`printf`、C++流和许多库函数可能遇到继承来的锁状态。
+**一般而言退出码，都需要对应的描述信息。**
 
-工程建议：
+**进程退出一般三种情况**
 
-- 多线程程序优先使用成熟进程启动封装或`posix_spawn`；
-- 必须fork时，子进程尽快exec；
-- 用`pthread_atfork`只能处理一部分已知锁，不能轻易修复全部第三方库状态；
-- exec失败路径使用`write`和`_exit`等谨慎接口。
+![image-20251117162018098](../picture/image-20251117162018098.png)
 
-## 六、vfork为什么要谨慎
+**进程如何退出的问题**
 
-`vfork`历史上为“子进程立即exec或_exit”优化。子进程在此期间可能与父进程共享地址空间，并暂停父进程。
+**mian函数 return **
 
-子进程若：
+**任意地方的exit函数退出 **
 
-- 修改普通变量；
-- 从调用`vfork`的函数返回；
-- 调用不安全库函数；
-- 执行除exec或`_exit`之外的复杂逻辑
+**_exit函数，操作系统的内核函数，不会管用户空间内存的数据的。**
 
-可能产生未定义行为或严重错误。现代程序通常使用`fork`、`posix_spawn`或更高层API，不应只因“更快”就替换为`vfork`。
 
-## 七、进程终止
 
-### 7.1 三类结果
-
-进程结束可能是：
-
-1. 正常执行并返回成功状态；
-2. 正常执行完成，但返回业务失败状态；
-3. 被信号或故障异常终止。
-
-“正常退出”只表示通过返回或退出函数结束，不等于业务一定成功。
-
-### 7.2 从main返回
+| 功能                     | return   | exit()             |
+| ------------------------ | -------- | ------------------ |
+| 结束的是                 | 当前函数 | 整个进程           |
+| 是否执行 atexit 回调     | ✔ 是     | ✔ 是               |
+| 是否刷新 stdout 缓冲区   | ✔ 是     | ✔ 是               |
+| 能否在普通函数中结束程序 | ❌ 不行   | ✔ 可以             |
+| 能否跳出多层函数         | ❌ 不行   | ✔ 可以             |
+| 用于致命错误退出         | 不常用   | ✔ 常用             |
+| 用于正常结束程序         | ✔ 推荐   | 不常用（除非必要） |
 
 ```c
-int main(void)
+#include<stdio.h>      
+#include<unistd.h>      
+#include<string.h>      
+#include<stdlib.h>      
+      
+      
+int addto(int from, int to)      
+{      
+  int sum = 0;      
+  for(int i = from; i <= to; i++)      
+  {      
+    sum += i;      
+  }                                                                                                                                                                                                  
+  exit(21);
+  /*                                                                           
+   *_exit(21)                                                                    
+   */                                                                          
+} 
+
+int main()
 {
+     printf("hello lichermionex ");         
+ 	add(1, 100);
+    
     return 0;
 }
+
 ```
 
-从`main`返回会经过C运行时，效果类似调用`exit(status)`。
+**_exit函数终止不会主动刷新缓冲区，exit函数会刷新缓冲区的。**
 
-### 7.3 exit
+**底层exit    调用  _exit函数的。**
 
-```c
-#include <stdlib.h>
+**exit函数是用户层函数**
 
-exit(EXIT_SUCCESS);
-exit(EXIT_FAILURE);
-```
+**缓冲区在哪里呢： 用户层的 不会在OS里面的。**
 
-`exit`会执行正常进程终止处理，包括：
+![image-20251117163449838](../picture/image-20251117163449838.png)
 
-- 调用`atexit`注册函数；
-- 刷新并关闭标准I/O流；
-- 执行C运行时清理；
-- 最终进入内核终止接口。
+**缓冲区用户层的一块内存里面。**
 
-### 7.4 `_exit`与`_Exit`
+![image-20260421143145638](../picture/image-20260421143145638.png)
 
-```c
-#include <unistd.h>
-_exit(status);
-```
 
-```c
-#include <stdlib.h>
-_Exit(status);
-```
 
-它们不执行普通用户态流刷新和`atexit`处理，直接结束进程。fork后exec失败的子进程通常使用`_exit`，避免重复刷新父进程继承的缓冲区。
+## 3进程等待
 
-### 7.5 不要把`exit`写成`_exit`的简单包装理解
+**z状态，僵尸状态。**
 
-概念上`exit`完成用户态清理后终止进程，但具体C库实现不应简化成固定源码调用链。学习重点是可观察语义：是否刷新标准I/O、是否执行退出处理函数。
+**进程等待，解决僵尸进程的问题。**
 
-## 八、退出码
+![image-20251117164720405](../picture/image-20251117164720405.png)
 
-### 8.1 Shell查看
+**wait函数**
 
-```bash
-./app
-echo $?
-```
-
-`$?`是最近一条前台管道或命令的状态，不会长期保存。执行其他命令后它会被覆盖。
-
-### 8.2 范围
-
-Unix等待接口通常向父进程提供退出状态的低8位，因此可观察退出码范围通常是0到255：
-
-```c
-exit(257); // 常见观察结果为1
-```
-
-约定：
-
-- `0`通常表示成功；
-- 非零表示不同失败；
-- 具体含义由程序定义；
-- Shell常用128加信号编号表示被信号终止，但这是Shell编码约定，不等于进程调用`exit`返回了该值。
-
-使用`EXIT_SUCCESS`与`EXIT_FAILURE`表达通用成功或失败更清晰。
-
-## 九、僵尸进程
-
-### 9.1 什么是僵尸
-
-子进程终止后，大部分资源已经释放，但内核仍保留少量信息：
-
-- PID；
-- 退出原因；
-- 资源使用统计。
-
-父进程尚未调用等待接口取走这些信息时，子进程处于僵尸状态，`ps`中常显示`Z`。
-
-### 9.2 为什么kill -9无效
-
-僵尸进程已经停止执行，没有可接收信号的用户代码或运行实体。需要父进程调用`wait/waitpid`回收，或者父进程结束后由系统中的收养者处理。
-
-### 9.3 僵尸是不是普通内存泄漏
-
-僵尸主要占用进程表项、PID和退出状态等内核资源，不是子进程完整地址空间仍然存在。大量僵尸会耗尽进程资源，因此仍是严重生命周期错误。
-
-## 十、孤儿进程
-
-父进程先退出，而子进程仍运行时，子进程成为孤儿并被PID 1或配置的subreaper收养。收养者负责最终回收。
-
-孤儿与僵尸不同：
-
-- 孤儿可能仍在正常运行；
-- 僵尸已经退出但尚未被等待；
-- 一个进程可以先成为孤儿，退出后再由收养者回收。
-
-现代服务管理中，systemd、容器运行时和subreaper会影响实际父子关系，不应只背“永远由init收养”这一种描述。
-
-## 十一、wait
-
-### 11.1 原型
-
-```c
-#include <sys/types.h>
-#include <sys/wait.h>
-
-pid_t wait(int *status);
-```
-
-它等待任意一个可等待子进程：
-
-- 成功返回被回收子进程PID；
-- 失败返回`-1`并设置`errno`；
-- `status == NULL`表示不关心退出信息。
-
-如果子进程仍运行，`wait`通常阻塞；已有僵尸子进程时立即返回；没有可等待子进程时返回失败，常见`errno == ECHILD`。
-
-## 十二、waitpid
-
-```c
-pid_t waitpid(pid_t pid, int *status, int options);
-```
-
-### 12.1 pid参数
-
-|pid值|含义|
-|---:|---|
-|`> 0`|等待指定PID子进程|
-|`-1`|等待任意子进程，类似`wait`|
-|`0`|等待与调用者同进程组的子进程|
-|`< -1`|等待指定进程组中的子进程|
-
-### 12.2 options
-
-常用：
-
-- `0`：阻塞等待；
-- `WNOHANG`：没有子进程状态变化时立即返回0；
-- `WUNTRACED`：报告已停止子进程；
-- `WCONTINUED`：报告被继续的子进程。
-
-### 12.3 返回值
-
-- `> 0`：返回状态变化的子进程PID；
-- `0`：使用`WNOHANG`且当前没有可报告状态；
-- `-1`：出错。
-
-系统调用可能被信号中断并返回`EINTR`，阻塞等待应在策略允许时重试。
-
-## 十三、不要手工解析status位图
-
-等待状态使用标准宏：
-
-```c
-if (WIFEXITED(status))
-{
-    int code = WEXITSTATUS(status);
-}
-else if (WIFSIGNALED(status))
-{
-    int signalNumber = WTERMSIG(status);
-}
-else if (WIFSTOPPED(status))
-{
-    int stopSignal = WSTOPSIG(status);
-}
-```
-
-其他宏：
-
-- `WCOREDUMP(status)`：部分系统提供，使用前可条件编译；
-- `WIFCONTINUED(status)`：子进程被继续。
-
-不要依赖`(status >> 8) & 0xff`等实现细节。宏更清晰、可移植，也能正确区分信号终止与正常退出。
-
-## 十四、阻塞等待
-
-```c
-int status = 0;
-pid_t result;
-
-do
-{
-    result = waitpid(childPid, &status, 0);
-} while (result == -1 && errno == EINTR);
-```
-
-阻塞等待适合父进程当前没有其他工作，或明确需要子任务完成后再继续的场景。
-
-## 十五、非阻塞等待
-
-```c
-pid_t result = waitpid(childPid, &status, WNOHANG);
-
-if (result == 0)
-{
-    // 子进程仍运行，父进程继续其他工作
-}
-```
-
-不能在紧密循环中不断调用形成忙等待：
-
-```c
-// 错误思想：持续占满CPU
-// while (waitpid(pid, &status, WNOHANG) == 0) {}
-```
-
-可以：
-
-- 在事件循环中定期检查；
-- 使用SIGCHLD通知并在安全位置回收；
-- 使用信号文件描述符等Linux事件机制；
-- 暂时休眠，但要接受响应延迟；
-- 交给成熟进程管理框架。
-
-## 十六、回收多个子进程
-
-SIGCHLD可能合并，不能假设一个信号只对应一个子进程。常见回收循环：
-
-```c
-for (;;)
-{
-    pid_t result = waitpid(-1, &status, WNOHANG);
-    if (result > 0)
-    {
-        // 处理一个子进程
-        continue;
-    }
-    if (result == 0)
-    {
-        break;
-    }
-    if (errno == EINTR)
-    {
-        continue;
-    }
-    if (errno == ECHILD)
-    {
-        break;
-    }
-    // 其他错误
-    break;
-}
-```
-
-信号处理函数中只能调用异步信号安全函数。复杂日志、内存分配和容器操作应转移到主循环。
-
-## 十七、exec程序替换
-
-### 17.1 核心语义
-
-exec函数成功后：
-
-- 当前进程用户空间代码和数据被新程序替换；
-- 从新程序入口开始运行；
-- PID不变；
-- 不会返回原调用点；
-- 未设置close-on-exec的文件描述符通常继续存在。
-
-exec不创建新进程。创建新进程的是`fork`；exec替换当前进程映像。
-
-### 17.2 失败语义
-
-exec失败返回`-1`并设置`errno`：
-
-```c
-execvp(argv[0], argv);
-perror("execvp");
-_exit(127);
-```
-
-exec成功后，后面的代码永远不会执行。因此只有失败路径需要写返回后的处理。
-
-## 十八、exec函数族
-
-```c
-#include <unistd.h>
-
-int execl(const char *path, const char *arg0, ...);
-int execlp(const char *file, const char *arg0, ...);
-int execle(const char *path, const char *arg0, ..., char *const envp[]);
-int execv(const char *path, char *const argv[]);
-int execvp(const char *file, char *const argv[]);
-int execve(const char *path, char *const argv[], char *const envp[]);
-```
-
-命名规则：
-
-|字母|含义|
-|---|---|
-|`l`|参数逐个列出，list|
-|`v`|参数放在指针数组，vector|
-|`p`|若文件名不含斜杠，按`PATH`搜索|
-|`e`|显式提供环境变量数组|
-
-### 18.1 l形式
-
-```c
-execl("/bin/ls", "ls", "-l", (char *)NULL);
-```
-
-可变参数必须以空指针结束，并注意在可变参数中传递正确指针类型。
-
-### 18.2 v形式
-
-```c
-char *const args[] = {"ls", "-l", NULL};
-execv("/bin/ls", args);
-```
-
-适合参数数量运行时确定的Shell和进程管理器。
-
-### 18.3 p形式
-
-```c
-char *const args[] = {"ls", "-l", NULL};
-execvp("ls", args);
-```
-
-它使用`PATH`搜索。安全敏感程序不应盲目信任可被攻击者控制的`PATH`，可使用绝对路径和受控环境。
-
-### 18.4 e形式
-
-```c
-char *const args[] = {"env", NULL};
-char *const environment[] = {
-    "PATH=/usr/bin:/bin",
-    "APP_MODE=test",
-    NULL
-};
-
-execve("/usr/bin/env", args, environment);
-```
-
-`execle`和`execve`显式传环境；没有`e`的版本通常继承当前进程环境。
-
-### 18.5 argv[0]
-
-惯例上`argv[0]`是程序显示名称，但内核/exec接口并不会替你自动填成路径。调用者应提供合理值，新程序也不应把`argv[0]`当作可信安全信息。
-
-## 十九、环境变量
-
-### 19.1 查看和修改
-
-```bash
-printenv PATH
-env
-export APP_MODE=development
-unset APP_MODE
-```
-
-C接口：
-
-```c
-#include <stdlib.h>
-
-const char *value = getenv("PATH");
-setenv("APP_MODE", "test", 1);
-unsetenv("APP_MODE");
-```
-
-环境由父进程传给新程序，子进程修改自己的环境不会反向修改父进程。
-
-### 19.2 安全
-
-环境变量可能影响：
-
-- 可执行程序搜索；
-- 动态库装载；
-- 语言运行时；
-- 代理；
-- 配置路径。
-
-高权限进程启动子程序时应使用受控环境，并避免泄露令牌。`/proc/PID/environ`、core dump和日志都可能暴露敏感值。
-
-## 二十、文件描述符与exec
-
-默认情况下，打开的文件描述符可跨exec继承。若不希望泄露，应设置close-on-exec：
-
-```c
-int flags = fcntl(fd, F_GETFD);
-fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
-```
-
-创建时原子设置更能避免多线程竞态，例如：
-
-```c
-open(path, O_RDONLY | O_CLOEXEC);
-pipe2(pipefd, O_CLOEXEC);
-```
-
-具体接口的可用性和特性宏要按系统处理。
-
-Shell在exec前利用`dup2`实现重定向：
-
-```c
-dup2(outputFd, STDOUT_FILENO);
-```
-
-之后新程序对标准输出的写入就进入目标文件或管道。
-
-## 二十一、Shell如何启动命令
-
-外部命令基本流程：
-
-1. Shell读取命令行；
-2. 进行词法解析、引用、展开和重定向分析；
-3. `fork`创建子进程；
-4. 子进程配置管道、文件描述符、进程组和信号；
-5. 子进程调用`execvp`或类似接口；
-6. 父Shell等待前台任务，或记录后台任务；
-7. 读取下一条命令。
-
-### 21.1 为什么cd必须是Shell内建命令
-
-若子进程执行`chdir`，只改变子进程工作目录，退出后父Shell目录不变。因此`cd`必须由Shell自己执行。
-
-同理，`export`、`umask`等需要改变Shell自身状态的命令也通常是内建命令。
-
-### 21.2 一个真正Shell还需要什么
-
-课件中的空格切分只能演示主流程。实际Shell还要正确处理：
-
-- 单引号、双引号和反斜杠；
-- 变量、命令和通配符展开；
-- 管道；
-- 输入输出重定向；
-- 前后台任务和进程组；
-- 信号与终端控制；
-- 内建命令；
-- `&&`、`||`、`;`；
-- 语法错误和退出状态。
-
-不要把用户命令拼接给`system()`或`sh -c`处理不可信输入，这会产生命令注入风险。
-
-## 二十二、完整fork-exec-wait示例
-
-程序默认让子进程执行一段确定的Shell命令并退出7；也可以把命令及参数传给程序，由子进程直接`execvp`。
-
-```c
-#define _POSIX_C_SOURCE 200809L
-
-#include <errno.h>
+```c++
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork(); 
+  if(id == 0)
+  {
+    int cnt = 10;
+    while(cnt)
+    {
+      printf("子进程ppid:%d,pid:%d, cnt=%d\n", getppid(), getpid(), cnt--);
+      sleep(1);
+    }
+    
+    exit(0);
+  }
+  
+  sleep(15);
+  pid_t ret = wait(NULL);
+  if(ret > 0)
+  {
+    printf("wait success child id : %d\n", ret);
+  }
+  return 0;
+}
+
+```
+
+
+
+```c
+#include <unistd.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+
+int main()
+{
+
+  pid_t id = fork();
+  assert(id >= 0);
+
+  if(id == 0)
+  {
+    printf("I AM CHILD, I am running  pid : %d\n", getpid());
+    sleep(3);
+    exit(13);
+    printf("I AM CHILD, I am ending  \n");
+  }
+  else 
+  {
+    
+// 退出的信号    
+// exit退出
+// termial退出    
+//    
+    printf("I am waiting child ,,,,\n");                                                                                                                                                                            
+    int status = 0;    
+    pid_t child_pid = wait(&status);    
+    
+    // printf("%d \n", (status >> 8) & 0XFF );    
+    
+// wait if exited    
+    if(WIFEXITED(status)) // wait if exited退出    
+    {    
+      printf("eixt code : %d \n",WEXITSTATUS(status)); // wait exit status    
+    }    
+    
+// wait if signaled    
+    if(WIFSIGNALED(status)) // wait if signaled 退出    
+    {    
+      printf("signal code : %d \n", WTERMSIG(status)); // wait terminal signal    
+    }    
+    
+    printf("status : %d \n", status);    
+    printf("child_pid : %d \n", child_pid);    
+    printf("I am waiting child success \n");    
+  }    
+
+// wait是阻塞式等待，直到子进程退出    
+// 成果了返回子进程的PID, 失败返回-1    
+// 输出的信息在，输出型参数里面    
+    
+// WIFEXITED(status) 
+// WEXITSTATUS(status) 
+
+// WIFSIGNALED(status)
+// WTERMSIG(status)
+
+// 正常退出的时候退出码就是零
+// 不正常退出的时候，退出码在8-15
+
+  return 0;
+}
+
+
+```
+
+| 宏                      | 用途                        |
+| ----------------------- | --------------------------- |
+| **WIFEXITED(status)**   | 子进程是否正常退出          |
+| **WEXITSTATUS(status)** | 子进程的 return/exit 退出码 |
+| **WIFSIGNALED(status)** | 子进程是否被信号杀死        |
+| **WTERMSIG(status)**    | 导致退出的信号号            |
+
+### 四个宏
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+
+  if(id == 0)
+  {
+    int cnt = 10;
+    while(cnt)
+    {
+      printf("子进程，ppid:%d, pid:%d, cnt:%d\n", getppid(), getpid(), cnt);
+      --cnt;
+      sleep(1);
+    }
+
+    return 12;
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret < 0)
+  {
+    perror("waitpid");
+    return 1;
+  }
+  
+  if(WIFEXITED(status))
+  {
+    printf("%d正常退出，退出码:%d\n", ret, WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("%d信号退出，退出信号:%d\n", ret,WTERMSIG(status));
+  }
+  else if (WIFSTOPPED(status))
+  {
+    printf("%d暂停，暂停信号:%d\n", ret,WSTOPSIG(status));
+  }
+
+  return 0;
+}
+
+```
+
+
+
+**wait的返回值信息**
+
+```c
+#include <unistd.h>    
+#include <sys/wait.h>    
+#include <sys/types.h>    
+#include <stdio.h>    
+#include <string.h>    
+#include <assert.h>    
+    
+    
+int main()    
+{    
+  pid_t id = fork();                                                                                                                                                                                                
+  if(id == 0)       
+  {          
+    int cnt = 10;
+    while(cnt)   
+    {         
+      printf("我是子进程：%d, 父进程的:%d , %d \n", getpid(), getppid(), cnt--);
+      sleep(1);                                                                 
+    }          
+  }  
+  sleep(15);
+  pid_t ret = wait(NULL);  // 返回值就是等待子进程的pid
+  if(id > 0)             
+  {                      
+    printf("wait success :%d \n", ret);
+  }                                    
+  return 0;                            
+}  
+```
+
+
+
+**waitpid的输出型参数**
+
+![image-20251117192522846](../picture/image-20251117192522846.png)
+
+![image-20260421145622959](../picture/image-20260421145622959.png)
+
+```c
+#include <unistd.h>    
+#include <stdlib.h>    
+#include <sys/wait.h>    
+#include <sys/types.h>    
+#include <stdio.h>    
+#include <string.h>    
+#include <assert.h>    
+    
+    
+int main()    
+{    
+  pid_t id = fork();    
+  if(id == 0)    
+  {    
+    int cnt = 5;    
+    while(cnt)    
+    {    
+      printf("我是子进程：%d, 父进程的:%d , %d \n", getpid(), getppid(), cnt--);    
+      sleep(1);    
+    }    
+    exit(10);                                                                                                                                                                                                       
+  }    
+  sleep(10);    
+  int status = 0;    
+  // 15-8退出状态    
+  // 7core dump    
+  // 6-0终止信号    
+  pid_t ret = waitpid(id, &status, 0);    
+  if(id > 0)    
+  {  
+    // 111 1111
+    printf("wait success : ret : %d,  sig number : %d, child exit code : %d  \n", ret, (status & 0x7F), (status>>8)&0xFF);
+     
+  }    
+  return 0;    
+}   
+```
+
+
+
+**僵尸进程的信息放在那里呢？**
+
+![image-20251117193318296](../picture/image-20251117193318296.png)
+
+**检查子进程的退出信息， **
+
+**复习**
+
+**进程创建**
+
+**创建PCB，地址空间，页表，映射，进程代码和数据load到内存里面**
+
+**进程退出**
+
+**释放资源，变成僵尸，父进程读取**
+
+**退出exit和_exit**
+**用户级别的缓冲区**
+
+**从退出进程的tast_struct中获取。**
+**1.进程退出会变成僵尸，会把自己的退出结果写入到自己的task_struct**
+**2.wait和waitpid是一个系统调用，os os有资格也有能力去读取子进程的task_struct**
+
+
+
+### 等待wait waitpid
+
+![image-20260422082156127](../picture/image-20260422082156127.png)
+
+**等等主要是两件事情**
+
+**1.让OS释放子进程的僵尸状态**
+
+**2.获取子进程的退出状态信息。**
+
+```c
+#include <stdio.h>    
+#include <unistd.h>    
+#include <stdlib.h>    
+#include <sys/wait.h>    
+#include <sys/types.h>    
+#include <assert.h>    
+    
+int main()    
+{    
+    
+  pid_t id = fork();    
+  assert(id != -1);    
+    
+  if(id == 0)    
+  {    
+    int cnt = 10;    
+    while(cnt)    
+    {    
+      printf("child runing, pid : %d, ppid : %d, cnt : %d \n", getpid(), getppid(), cnt--);    
+      sleep(1);    
+    }    
+    exit(10);                                                                                            
+  }    
+    
+  int status = 0;    
+  int ret = waitpid(id, &status, 0);    
+  if(ret > 0)    
+  {    
+    printf("wait success, exit code : %d , sig number : %d \n", (status>>8)&0xFF, status&0x7f);    
+  }    
+    
+  return 0;    
+}  
+```
+
+
+
+```c
+ 30     // 是否正常退出
+ 31     if(WIFEXITED(status))
+ 32     {
+ 33       printf("exit code : %d \n", WEXITSTATUS(status)); // 运行结果的
+ 34     }    
+```
+
+
+
+**wait, waitpid是一个系统调用函数**
+
+![image-20251118124345053](../picture/image-20251118124345053.png)
+
+
+
+### 阻塞和非阻塞
+
+**阻塞和非阻塞等待的状态**
+
+**阻塞等待**
+
+**多次非阻塞等待---就是轮询**
+
+![image-20251118125102255](../picture/image-20251118125102255.png)
+
+
+
+**轮询等 WNOHONG**
+
+**waitpid: 返回值==零，子进程的状态没有发生任何变化。指定宏WNOHONG.**
+
+**waitpid:返回值== -1，发生错误了的。**
+
+**waitpid:返回值 > 0, 子进程的pid。**
+
+```c
+#include <stdio.h>
 #include <unistd.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <sys/types.h>
+#include <assert.h>
 
-static void report_status(pid_t child, int status)
+int main()
 {
-    if (WIFEXITED(status))
-    {
-        printf("child %ld exited with code %d\n",
-               (long)child,
-               WEXITSTATUS(status));
-    }
-    else if (WIFSIGNALED(status))
-    {
-        printf("child %ld terminated by signal %d\n",
-               (long)child,
-               WTERMSIG(status));
-    }
-    else if (WIFSTOPPED(status))
-    {
-        printf("child %ld stopped by signal %d\n",
-               (long)child,
-               WSTOPSIG(status));
-    }
-    else
-    {
-        printf("child %ld changed state\n", (long)child);
-    }
+    
+  pid_t id = fork();    
+  assert(id != -1);    
+    
+  // 子进程
+  if(id == 0)    
+  {    
+    int cnt = 10;    
+    while(cnt)    
+    {    
+      printf("child runing, pid : %d, ppid : %d, cnt : %d \n", getpid(), getppid(), cnt--);    
+      sleep(1);    
+    }    
+    exit(10);    
+  }    
+    
+  // 父进程
+  int status = 0;    
+  while(1)    
+  {    
+ 	 int ret = waitpid(id, &status, WNOHANG); // 非阻塞等待，只会检查一次的哦。                                                                                                                                                          
+      if(ret == 0)    
+      {    
+        // waitpid调用成功，子进程没有退出    
+        // 子进程没有退出，我的waitpid没有等待失败，仅仅是是检测到了子进程没有退出，    
+        printf("真正等待中、\n");    
+        sleep(1);    
+      }    
+      else if(ret > 0)    
+      {    
+        // waitpid调用成功，子进程退出了    
+        printf("wait sucess \n");    
+        break;    
+      }    
+      else  // waitpid调用失败了的。
+      {    
+        printf("等待失败了、\n");    
+        break;    
+      }    
+  }  
+ 
+   return 0;
 }
 
-int main(int argc, char *argv[])
+```
+
+
+
+**非阻塞等待好处？不会占用父进程的所有精力，可以轮询期间干干别的！**
+
+```c
+#include <stdio.h>    
+#include <string.h>    
+#include <unistd.h>    
+#include <stdlib.h>    
+#include <sys/wait.h>    
+#include <sys/types.h>    
+#include <assert.h>    
+    
+#define NUM 10    
+typedef void (*func_t)();     
+    
+void task1()    
+{    
+  printf("task1 \n");    
+}    
+
+void task2()    
+{    
+  printf("task2 \n");    
+}    
+    
+void task3()    
+{    
+  printf("task3 \n");    
+}    
+    
+func_t handerTask[NUM];    
+    
+void loadTask()    
+{    
+  memset(handerTask, 0, sizeof(handerTask));    
+  handerTask[0] = task1;    
+  handerTask[1] = task2;    
+  handerTask[2] = task3;    
+}    
+    
+    
+int main()    
+{    
+  pid_t id = fork();    
+  assert(id != -1);    
+  if(id == 0)    
+  {    
+    int cnt = 10;    
+    while(cnt)                                                                                                                                                                                      
+    {    
+      printf("child runing, pid : %d, ppid : %d, cnt : %d \n", getpid(), getppid(), cnt--);    
+      sleep(1);    
+    }  
+      exit(10);    
+  }
+  
+  loadTask();
+  int status = 0;
+  while(1)
+  {
+      int ret = waitpid(id, &status, WNOHANG); // 非阻塞等待，
+      if(ret == 0)
+      {
+        // waitpid调用成功，子进程没有退出
+        // 子进程没有退出，我的waitpid没有等待失败，仅仅是是检测到了子进程没有退出，
+        printf("正在等待中、\n");  
+        for(int i = 0; handerTask[i] != NULL; i++)
+        {
+          handerTask[i]();
+        }
+        sleep(1);
+      }
+      else if(ret > 0)
+      {
+        // waitpid调用成功，子进程退出了
+        printf("wait sucess \n");
+        break;
+      }
+      else 
+      {
+        printf("等待失败了、\n");
+        break;
+      }	
+  }
+  return 0;
+}
+
+```
+
+
+
+## 4进程程序替换
+
+### 原理
+
+**进程替换**
+**1.创建子进程的目的**
+**让子进程执行父进程的一部分。执行父进程对应磁盘代码中的一部分。**
+**让子进程执行一个全新的程序，让我们的子进程想办法，加载磁盘上指定的程序，执行新程序的代码和数据。**
+
+![image-20251118132010858](../picture/image-20251118132010858.png)
+
+**程序替换的本质，就是将指定的程序和代码+数据 加载到指定的位置， 覆盖自己的代码和数据。**
+
+![image-20251118133139579](../picture/image-20251118133139579.png)
+
+```c
+#include <stdio.h>    
+#include <string.h>    
+#include <unistd.h>    
+#include <stdlib.h>    
+#include <sys/wait.h>    
+#include <sys/types.h>    
+#include <assert.h>      
+    
+int main()    
+{    
+    
+  printf("process is runing ...\n");    
+    
+  execl("/usr/bin/ls", "ls", "-a", "-l" ,NULL); // exec系列 必须是NULL结尾。  
+  // execl("/usr/bin/lssdgdfg", "ls", "-a", "-l" ,NULL); // 函数失败，不会替换
+  // 只需要错误的返回值
+    
+  printf("process is runing ...\n");    // 不执行这条语句
+  // printf也是代码，是在execl之后，是在execl执行完毕，代码已经完全覆盖了，开始执行新的代码了,无法执行printf了。
+    
+    
+  return 0;    
+} 
+```
+
+**exec*为什么没成功返回呢？ 因为成功了，和接下来的代码无关了，判断毫无意义了。**
+
+**exec*只有返回 就是一定的错误的。 错误返回-1的。**
+
+![image-20251118135219911](../picture/image-20251118135219911.png)
+
+
+
+![image-20251118142542843](../picture/image-20251118142542843.png)
+
+
+
+**exec*  将程序加载到内存里面。**
+
+**exec* 加载器**
+
+![image-20251118162053320](../picture/image-20251118162053320.png)
+
+
+
+**execve 就这一个函数**
+
+![image-20251118162254116](../picture/image-20251118162254116.png)
+
+**execve是系统调用， 其它的都是封装起来的。**
+
+**这些函数调用 不要省略。**
+
+
+
+**程序替换系列**
+
+### execl
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
 {
-    if (fflush(NULL) == EOF)
+  printf("process is running ...\n");
+  /*
+   *execl("/usr/bin/ls","ls", "-a", "-l","-h", "/usr/bin/", NULL);
+   */
+  execl("/usr/bin/top","top", NULL);
+  // 第一个参数，可执行文件的位置
+  // 第二个参数，终端是如何执行的
+  // 第三个参数，NULL结尾
+    
+ printf("process is ending ...\n");
+  return 0;
+}
+
+  
+```
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    execl("/usr/bin/lsaaa", "ls", "-a", "-l", "-h", NULL);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+```
+
+**一般的写法**
+
+### 子进程替换原理
+
+![image-20260422143455119](../picture/image-20260422143455119.png)
+
+### execl
+
+![image-20260601165258876](../picture/image-20260601165258876.png)
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    execl("/usr/bin/lsaaa", "ls", "-a", "-l", "-h", NULL);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+```
+
+### execlp
+
+**l:list列出如何执行的，**
+
+**p:path 如何找到程序，带 p会从环境变量查找的。**
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    // 1.一个参数告诉系统我要执行谁
+    // 2.一个参数告诉系统我要如何执行的。
+    // execlp("ls", "ls", "-a", "-l", "-h", NULL);
+    // execlp("pwd","pwd", NULL);
+     execlp("top","top", NULL);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+```
+
+### execv
+
+**v:vector。所有的执行参数放到vector里面，不使用可变参数的。**
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* const argv_[] = {"ls" , "-a", "-l", "-h", NULL};
+    execv("/usr/bin/ls", argv_);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+
+```
+
+### execvp
+
+**v:数组里面如何执行，p:环境变量里面找**
+
+```c++
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* const argv_[] = {"ls", "-a", "-l", "-h", NULL};
+    execvp("ls", argv_);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+
+```
+
+### execle
+
+**code1**
+
+**用自己的环境变量**
+
+```c++
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* const envp[] = {"NAME=lic", "AGE=20", NULL};
+    execle("/usr/bin/env", "env", NULL, envp);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+```
+
+**code2**
+
+**添加到系统的环境变量中去的**
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+extern char** environ;
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* info = "NAME=lic";
+    putenv(info);
+    execle("/usr/bin/env", "env", NULL, environ);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+
+```
+
+
+
+### exec*加载器
+
+![image-20260423095233943](../picture/image-20260423095233943.png)
+
+**进程地址空间拿到环境变量的信息，子进程的。这就是为什么子进程可以 继承环境变量的。**
+
+**execve只有一个的。其它都是c语言的封装信息的。**
+
+![image-20260422212728513](../picture/image-20260422212728513.png)
+
+```
+execl   // 参数列表
+execv   // 参数数组
+execle  // 参数列表 + 环境变量
+execve  // 参数数组 + 环境变量
+execlp  // 参数列表 + 自动搜索PATH
+execvp  // 参数数组 + 自动搜索PATH
+execve  系统调用的
+```
+
+
+
+## 5自定义shell
+
+
+
+```c
+ #include <stdio.h>    
+  #include <string.h>    
+  #include <string.h>    
+  #include <unistd.h>    
+  #include <stdlib.h>    
+  #include <sys/wait.h>    
+  #include <sys/types.h>    
+  #include <assert.h>    
+      
+  #define NUM 1024    
+  #define OPT_NUM 64    
+  char lineCommand[NUM];    
+  char* myargv[OPT_NUM];    
+      
+      
+int main(int argc, char* agrv[])    
+  {    
+    while(1)    
+    {    
+      
+    // 获取用户输入    
+    printf("用户名@主机名：当前路径# ");    
+    fflush(stdout);    
+      
+    // 获取用户输入信息    
+    char* s = fgets(lineCommand, sizeof(lineCommand) - 1, stdin);    
+    assert(s != NULL);    
+    (void)s;    
+      
+    // 清除最后一个\n    
+    lineCommand[strlen(lineCommand) - 1] = 0;    
+    /*printf("test : %s \n", lineCommand);*/    
+      
+      
+    // 循环切割    
+      
+    myargv[0] = strtok(lineCommand, " ");    
+    int i = 1;    
+      
+  while(myargv[i++] = strtok(NULL, " "));    
+      
+    /*    
+     *for(int i = 0; myargv[i]; i++)    
+     *{    
+     *  printf("%d : %s \n", i, myargv[i]);     
+     *}    
+     */                                                                                                                                                                                                             
+        
+    // 执行指令了      
+        
+    pid_t id = fork();    
+    assert(id != -1);    
+            if(id == 0)
     {
-        perror("fflush");
-        return EXIT_FAILURE;
+      execvp(myargv[0], myargv);
+      exit(1);
     }
-
-    pid_t child = fork();
-    if (child == -1)
-    {
-        perror("fork");
-        return EXIT_FAILURE;
-    }
-
-    if (child == 0)
-    {
-        if (argc > 1)
-        {
-            execvp(argv[1], &argv[1]);
-        }
-        else
-        {
-            char *const childArguments[] = {
-                "sh",
-                "-c",
-                "printf 'child program: pid=%s\\n' \"$$\"; exit 7",
-                NULL
-            };
-            execvp(childArguments[0], childArguments);
-        }
-
-        const int savedError = errno;
-        fprintf(stderr,
-                "execvp failed: %s\n",
-                strerror(savedError));
-        _exit(savedError == ENOENT ? 127 : 126);
-    }
-
-    printf("parent %ld created child %ld\n",
-           (long)getpid(),
-           (long)child);
-
+  
     int status = 0;
-    pid_t result = -1;
+    waitpid(id, &status, 0);
+  
+    }
+  
 
-    do
-    {
-        result = waitpid(child, &status, 0);
-    } while (result == -1 && errno == EINTR);
 
-    if (result == -1)
+```
+
+## **复习**
+
+**子进程的退出码和退休信号**
+
+**程序替换的七个函数，本质上都是一个系统函数， 6个封装函数。**
+
+**子进程执行一个全新的 程序。**
+
+**如何找到，怎么执行**
+
+**程序替换是系统级别的替换。**
+
+**环境变量 可以被子进程进程。**
+
+**execve系统函数，其它封装满足不同的场景。**
+
+**复习**
+
+## shell
+
+### **当前路径**
+
+**进程当前在那个工作目录下面的**
+
+![image-20251118193618192](../picture/image-20251118193618192.png)
+
+![image-20251118193924486](../picture/image-20251118193924486.png)
+
+![image-20260423103850777](../picture/image-20260423103850777.png)
+
+
+
+**chdir**
+
+```c
+#include <stdio.h>    
+#include <unistd.h>    
+#include <sys/wait.h>    
+#include <sys/types.h>    
+    
+int main()    
+{    
+    
+  chdir("/root/linuxx");                                                                                 
+  pid_t id = fork();    
+    
+  if(id == 0)    
+  {    
+    while(1)    
+    {    
+      printf("running.... id : %d, pid : %d\n", getpid(), getppid());    
+      sleep(2);    
+    }    
+  }    
+    
+  wait(NULL);    
+  return 0;    
+}    
+
+```
+
+
+
+![image-20251118210257046](../picture/image-20251118210257046.png)
+
+
+
+**自定义shell和内建指令**
+
+```c
+#include <stdio.h>    
+  #include <string.h>    
+  #include <string.h>    
+  #include <unistd.h>    
+  #include <stdlib.h>    
+  #include <sys/wait.h>    
+  #include <sys/types.h>    
+  #include <assert.h>    
+      
+  #define NUM 1024    
+  #define OPT_NUM 64    
+  char lineCommand[NUM];    
+  char* myargv[OPT_NUM];    
+  int lastCode = 0;    
+  int lastSig = 0;    
+      
+  int main()    
+  {    
+    while(1)    
+    {    
+            
+    // 获取用户输入    
+    printf("用户名@主机名：当前路径# ");    
+    fflush(stdout);    
+        
+    // 获取用户输入信息    
+    char* s = fgets(lineCommand, sizeof(lineCommand) - 1, stdin);    
+    assert(s != NULL);    
+    (void)s;    
+      
+    // 清除最后一个\n    
+    lineCommand[strlen(lineCommand) - 1] = 0;    
+    /*printf("test : %s \n", lineCommand);*/    
+      
+      
+    // 循环切割    
+      
+    myargv[0] = strtok(lineCommand, " ");                                                                                                                                    
+    int i = 1;    
+    if(myargv[0] != NULL && strcmp(myargv[0], "ls") == 0)    
+    {    
+      myargv[i++] =(char*) "--color=auto";    
+    }    
+
+      while(myargv[i++] = strtok(NULL, " "));
+  
+  // cd命令，不需要创建子进程让shell自己执行对应的cd指令                                                                                                                     
+  // 像这种不需要让我们子进程来执行，而是让shell自己执行的命令，内建内置命令
+  // echo 
+    if(myargv[0] != NULL && strcmp(myargv[0], "cd") == 0)
     {
-        perror("waitpid");
-        return EXIT_FAILURE;
+      if(myargv[1] != NULL) chdir(myargv[1]);
+      continue;
+    }
+    
+    if(myargv[0] != NULL && myargv[1] != NULL && strcmp(myargv[0], "echo") == 0)
+    {
+      if(strcmp(myargv[1], "$?") == 0)
+      {
+        printf("%d, %d\n", lastCode, lastSig);
+      }
+      else 
+      {
+        printf("%s\n", myargv[1]);
+      }
+  
+      continue;
+    }
+  
+    /*
+     *for(int i = 0; myargv[i]; i++)
+     *{
+     *  printf("%d : %s \n", i, myargv[i]); 
+     *}
+     */
+    
+    // 执行指令了  
+    
+    pid_t id = fork();
+    assert(id != -1);
+
+          if(id == 0)
+    {
+      execvp(myargv[0], myargv);
+      exit(1);
+    }
+  
+        int status = 0;
+        pid_t ret = waitpid(id, &status, 0);
+        assert(ret > 0);
+        (void)ret;
+        lastCode =  WIFSIGNALED(status);
+        lastSig =  WTERMSIG(status);
     }
 
-    report_status(result, status);
-    return EXIT_SUCCESS;
+```
+
+
+
+## code
+
+**见见猪跑**
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+
+  if(id == 0)
+  {
+    int cnt = 5;
+    while(cnt)
+    {
+      printf("子进程，ppid:%d, pid:%d, cnt:%d\n", getppid(), getpid(), cnt--);
+      sleep(1);
+    }
+  
+    exit(0);
+  }
+
+  sleep(7);
+  int status = 0;
+  pid_t ret = wait(&status);
+  printf("wait success, pid : %d\n", ret);
+  return 0;
 }
 ```
 
-编译：
+**进程退出码和退出信号的**
 
-```bash
-gcc -std=c11 -Wall -Wextra -Wpedantic -Wconversion \
-    -g process_demo.c -o process_demo
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+
+  if(id == 0)
+  {
+    int cnt = 20;
+    while(cnt)
+    {
+      printf("子进程，ppid:%d, pid:%d, cnt:%d\n", getppid(), getpid(), cnt--);
+      sleep(1);
+
+      /*
+       *int* p = NULL;
+       **p = 100;
+       */
+    }
+  
+    //exit(12);
+    return 13;
+  }
+
+  sleep(7);
+  int status = 0;
+  pid_t ret = wait(&status);
+  printf("wait success, pid : %d, exit_code:%d sig_number %d\n", ret,(status>>8)&0xFF, (status&0X7F));
+  return 0;
+}
 ```
 
-默认运行的输出顺序可能不同，但内容类似：
 
-```text
-parent 1000 created child 1001
-child program: pid=1001
-child 1001 exited with code 7
+
+
+
+
+
+### execl
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    // execl:list,需要list可以执行程序的位置，可以执行程序终端的list
+    //execl("/usr/bin/ls", "ls", "-a", "-l", "-h", NULL); // execl：l就是list,就和你终端是如何list一样的执行方法。注意需要NULL结尾的。
+    //execl("/usr/bin/pwd", "pwd", NULL); // execl：l就是list,就和你终端是如何list一样的执行方法。注意需要NULL结尾的。
+    //execl("/usr/bin/touch", "touch", "list.txt", NULL); // execl：l就是list,就和你终端是如何list一样的执行方法。注意需要NULL结尾的。
+    execl("/usr/bin/top", "top", NULL); // execl：l就是list,就和你终端是如何list一样的执行方法。注意需要NULL结尾的。
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
 ```
 
-执行外部命令：
 
-```bash
-./process_demo /bin/echo hello Linux
-./process_demo sh -c 'exit 23'
+
+### execlp
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    // execlp: 存在list,执行的程序，需要在终端如何list.p path:环境变量里面去找额
+    execlp("touch", "touch", "lic.txt", NULL);
+    execlp("pwd", "pwd", NULL);
+    execlp("ls", "ls", "-a", "-l", "-h", NULL);
+    execlp("top","top", NULL);
+    exit(1);
+  }
+
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
+
 ```
 
-第二种写法中的Shell代码是当前用户明确输入的命令；程序没有把不可信字符串自行拼接给Shell。
 
-## 二十三、示例中的关键设计
 
-### 23.1 fork前刷新
+### execle
 
-避免父进程尚未刷新的标准I/O缓冲区被子进程复制后重复输出。
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
-### 23.2 子进程exec失败后使用`_exit`
+extern char** environ;
 
-避免执行父进程继承的`atexit`处理和再次刷新缓冲区。
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+#if 0
+    char* info = "NAME=lic";
+// 添加新的环境变量的
+    putenv(info);
+    execle("/usr/bin/env", "env", NULL, environ);
+#else 
+    char* const envp_[] = {"NAME=lic","AGE=20","LOVE=lic", NULL};
+    execle("/usr/bin/env", "env", NULL, envp_);
+#endif
+    exit(1);
+  }
 
-### 23.3 保存errno
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
 
-错误报告函数可能改变`errno`，因此先保存再决定退出码。
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
 
-### 23.4 waitpid重试EINTR
+```
 
-阻塞等待可能被信号中断。只在`errno == EINTR`时重试，其他错误及时报告。
 
-### 23.5 使用状态宏
 
-不手工位运算解析退出状态，正确区分正常退出、信号终止和停止。
+### execv
 
-## 二十四、常见错误
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
-### 24.1 假设父进程一定先执行
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* const argv1_[] = {"ls" , "-a", "-l", "-h", NULL};
+    char* const argv2_[] = {"top", NULL};
+    char* const argv3_[] = {"pwd", NULL};
+    char* const argv4_[] = {"env", NULL};
+    execv("/usr/bin/env", argv4_);
+    execv("/usr/bin/pwd", argv3_);
+    execv("/usr/bin/top", argv2_);
+    execv("/usr/bin/ls", argv1_);
+    exit(1);
+  }
 
-调度顺序不确定。需要顺序时使用管道、锁、信号量或等待等同步机制。
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
 
-### 24.2 子进程exec失败后继续父流程
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
 
-exec返回只表示失败，子进程必须报告并`_exit`，不能掉出分支后执行父进程逻辑。
+```
 
-### 24.3 父进程不wait
 
-长期运行父进程会积累僵尸。必须建立明确回收策略。
 
-### 24.4 先调用WEXITSTATUS
+### execvp
 
-只有`WIFEXITED(status)`为真时才能使用`WEXITSTATUS(status)`。
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
-### 24.5 WNOHANG忙轮询
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* const argv1_[] = {"ls", "-a", "-l", "-h", NULL};
+    char* const argv2_[] = {"pwd", NULL};
+    char* const argv3_[] = {"top", NULL};
+    execvp("top", argv3_);
+    execvp("pwd", argv2_);
+    execvp("ls", argv1_);
+    exit(1);
+  }
 
-返回0表示子进程仍未产生可报告状态，不应无休止占用CPU反复检查。
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
 
-### 24.6 exec参数未以NULL结束
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
 
-`l`形式可变参数和`v`形式数组都要有空指针终止标记，否则函数会越界读取参数。
+```
 
-### 24.7 把exec理解为创建新进程
 
-exec替换当前进程映像，PID不变；fork才创建新的进程。
 
-### 24.8 fork后父子同时使用缓冲流
+### execve
 
-缓冲区状态被复制，文件描述符又可能共享内核偏移，容易重复或交错输出。应在fork前刷新并设计明确写入者。
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
-## 二十五、面试常见问题
+extern char** environ;
 
-### 25.1 fork为什么在父子进程返回不同值
+int main()
+{
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+  
+  if(id == 0)
+  {
+    char* const argv_[] = {"env", NULL};
+    char* info = "NAME=lic------------------------------------";
+    putenv(info);
+    execve("/usr/bin/env", argv_, environ);
+    exit(1);
+  }
 
-父进程需要得到子PID以便管理和等待；子进程返回0便于进入子分支，同时其自身PID可通过`getpid()`获得。
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret == -1)
+  {
+    perror("waitpid");
+    return 1;
+  }
 
-### 25.2 fork后变量是否共享
+  if(WIFEXITED(status))
+  {
+    printf("wait success exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("wait success sig_num:%d\n", WTERMSIG(status));
+  }
+  return 0;
+}
 
-逻辑上地址空间独立，初始内容相同；底层常使用写时拷贝共享物理页，任一方写入后获得私有副本。共享内存等显式IPC另当别论。
+```
 
-### 25.3 `exit`与`_exit`有什么区别
 
-`exit`执行标准I/O刷新和退出处理函数；`_exit`直接终止，不做普通用户态清理。fork后exec失败常使用`_exit`。
 
-### 25.4 僵尸进程为什么不能被kill
+## 自定义shell
 
-它已经终止，只剩等待父进程读取的内核状态，应该由父进程`wait`回收。
+```c
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
-### 25.5 wait与waitpid有什么区别
+#define LINE_SIZE 1024
+#define ARGVS 64
 
-`wait`等待任意子进程；`waitpid`可选择具体PID或进程组，并通过`WNOHANG`等选项支持非阻塞和更多状态。
+int main()
+{
+while(1)
+{
+  printf("[root@lic exec]#:::");
+  fflush(stdout);
+  char line[LINE_SIZE];
+  char* s = fgets(line, sizeof(line) - 1, stdin);
+  assert(s != NULL);
+  (void)s;
 
-### 25.6 exec成功后为什么不返回
+  /*
+   *printf("line:%s\n", line);
+   */
+  line[strlen(line)-1] = 0; 
 
-原程序映像被新程序替换，原调用栈和返回地址已经不存在；只有装入失败才返回原代码。
+  char* arg[ARGVS] = {NULL};
+  arg[0] = strtok(line, " ");
+  
+  int i = 1;
+  while( arg[i++] = strtok(NULL, " "))
+  {
+    ;
+  }
 
-### 25.7 Shell执行外部命令的流程
+#if 0
+  for(int i = 0; arg[i]; ++i)
+  {
+    printf("%d:%s\n", i, arg[i]);
+  }
+#endif
 
-解析命令，fork子进程，在子进程设置重定向和管道并exec，父进程根据前后台策略wait，然后读取下一条命令。
+  if(strcmp(arg[0], "cd") == 0)
+  {
+    if(arg[1])
+    {
+      chdir(arg[1]);
+    }
+    continue;
+  }
 
-## 二十六、总结
+  if(strcmp(arg[0], "echo") == 0)
+  {
+    printf("%s\n", arg[1]);
+    continue;
+  }
 
-1. `fork`创建子进程，在父进程返回子PID，在子进程返回0，失败返回`-1`。
-2. 父子初始地址空间内容相同，底层通常通过写时拷贝延迟物理页复制。
-3. 文件描述符会被继承，并可能共享内核文件偏移，必须设计关闭与重定向规则。
-4. `exit`执行用户态清理，`_exit`直接终止，fork后exec失败通常使用`_exit`。
-5. 子进程退出后，父进程要用`wait/waitpid`回收，否则会形成僵尸。
-6. 等待状态必须用`WIFEXITED`、`WEXITSTATUS`和`WIFSIGNALED`等宏解析。
-7. `WNOHANG`返回0表示当前无可报告状态，不应忙等待。
-8. exec成功会替换当前程序且不返回，PID保持不变；带`p`版本按`PATH`搜索，带`e`版本显式传环境。
-9. Shell的核心是解析、fork、设置文件描述符、exec和wait，内建命令则修改Shell自身状态。
-10. 多线程进程fork后到exec前限制严格，复杂程序应评估`posix_spawn`或成熟进程管理封装。
+  pid_t id = fork();
+  if(id == -1)
+  {
+    perror("fork");
+    return 1;
+  }
+
+  if(id == 0)
+  {
+    execvp(arg[0], arg);
+    exit(1);
+  }
+  
+  int status = 0;
+  int ret = waitpid(id, &status, 0);
+  if(ret < 0)
+  {
+    perror("waitpid");
+    return 1;
+  }
+
+  if(WIFEXITED(status))
+  {
+    printf("exit_code:%d\n", WEXITSTATUS(status));
+  }
+  else if (WIFSIGNALED(status))
+  {
+    printf("sig_num:%d\n", WTERMSIG(status));
+  }
+
+  }
+  return 0;
+}
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+。

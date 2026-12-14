@@ -13,799 +13,2012 @@ order: 11
 permalink: "2026/08/20/Linux网络编程套接字详解/"
 ---
 
-Socket 是应用程序使用网络协议栈的主要接口。Linux 把套接字抽象为文件描述符，因此可以使用 `read`、`write`、`close`，也可以使用更适合网络语义的 `recv`、`send`、`recvfrom` 和 `sendto`。
+# BIT.10_网络编程套接字.pdf
 
-本文从 IP、端口和网络字节序出发，分别梳理 UDP 与 TCP 的编程流程，并给出经过边界和错误处理完善的示例。
 
-<!-- more -->
 
-## 一、网络通信需要哪些标识
+## 1IP地址和端口号
 
-### 1.1 IP 地址
+**网络编程套接字**
 
-IP 地址用于在网络层标识通信接口和路由目标。一个网络包包含源 IP 和目的 IP。
+**源  ip地址：发送端:从哪儿来**
 
-### 1.2 端口号
+**目的ip地址：接受端:到哪儿去**
 
-同一主机可能同时运行浏览器、SSH、数据库和自定义服务器。16 位端口号帮助传输层把数据分用到相应通信端点。
+**从哪儿来--到哪儿去**
 
-端口范围为 `0` 到 `65535`。通常：
 
-- `0` 到 `1023` 为系统/知名端口范围，在 Linux 上绑定往往需要相应权限；
-- 客户端可绑定端口 `0`，让内核选择临时端口；
-- 服务端应避免与已有服务冲突。
 
-### 1.3 五元组
+**IPA          ....路由器转发....            IPB**
 
-一条 TCP 流通常由以下五元组区分：
 
-```text
-源 IP、源端口、目的 IP、目的端口、传输层协议
-```
 
-因此同一个服务器监听端口可以同时服务大量客户端，只要连接五元组不同。
+**公网IP，唯一的一台主机**
 
-## 二、TCP 与 UDP 的直观区别
+![image-20251217095440194](../picture/image-20251217095440194.png)
 
-| 特性 | TCP | UDP |
-| --- | --- | --- |
-| 连接 | 连接导向 | 无连接 |
-| 数据形态 | 有序字节流 | 保留数据报边界 |
-| 可靠性 | 确认、重传、排序、拥塞控制 | 尽力而为，应用按需补充可靠机制 |
-| 广播/组播 | 不直接支持 | 支持相应 IP 模式 |
-| 常见场景 | HTTP/1.1、HTTP/2、SSH、数据库 | DNS、实时媒体、游戏、QUIC 的承载 |
 
-“UDP 不可靠”不等于“使用 UDP 的应用一定不可靠”。QUIC 等协议会在 UDP 之上实现自己的可靠性、安全性与拥塞控制。
 
-## 三、网络字节序
+**我们把数据从A主机送到B主机是目的吗？不是**
 
-多字节整数在内存中的字节排列可能是：
+**真正通信的，不是这两个机器！**
 
-- 大端：高位字节放在低地址；
-- 小端：低位字节放在低地址。
+**其实这两台机器上面的软件(人)**
 
-网络协议通常使用网络字节序，即大端序。常用转换：
 
-```c
-#include <arpa/inet.h>
-//一般是 ip地址和端口的
-uint16_t network_port = htons(host_port);
-uint16_t host_port = ntohs(network_port);
-uint32_t network_value = htonl(host_value);
-uint32_t host_value = ntohl(network_value);
-```
 
-不要对单字节字段进行这些转换，也不要对已经是网络字节序的字段重复转换。
+**数据有IP(公网IP)标识一台唯一的主机**
 
-## 四、地址结构
+**用谁来标识各: 主机上客户或者服务进程的唯一性呢？**
 
-### 4.1 通用地址
+**为了更好的表示一台主机上服务进程的唯一性，我们采用端口号port，标识服务器进程，客户进程的唯一性。**
 
-Socket API 使用通用指针：
+**端口号，应用层的。**
 
-```c
-struct sockaddr
-```
+**1.ip地址(主机全网唯一性) + 该主机上的端口号，标识该服务器上进程的唯一性。**
 
-实际编程通常准备具体地址结构，再强制转换为 `struct sockaddr *`。
+​	**ipA + portA,  ipB + portB**
+
+​	**A该主机上对应的服务进程，在全网中是唯一的一个进程。ipA + portB。**
+
+​	**B该主机上对应的服务进程，在全网中是唯一的一个进程。ipB + portB。**
+
+**网络通信的本质：**
+
+**网络通信的本质：其实就是进程间通信！！**
+
+**端口号：2字节（16位）**
+
+
+
+**服务端   网络   客户端**
+
+**1.进程间通信，先让不同的进程看到同一份资源----网络**
+
+**2.通信不就是在做IO吗？---- 所有我们所有的上网行为：无外乎两种：我要把我的数据发出去。我要收到别人发给我的数据。**
+
+
+
+**2ip保证全网唯一（这里是公网IP），port保证在主机内部的唯一性。**
+
+
+
+**3进程已经有了pid，为什么有还需要port呢？**
+
+​    **1.系统是系统，网络是网络。单独设置---为了系统和网络解耦。**
+
+​	**2.需要客户端每次都能找到服务器进程--服务器的唯一性不能做任何改变。IP+PORT不能随便改变的。不能随意改变。不能使用轻易会改变的值。 **
+
+​	**3.不是所有的进程都需要提供网络服务或者请求，但是所有的进程都需要pid。这就是为什么不使用pid标定在网络中的唯一性。 **
+
+
+
+**4进程 + port ---》网络服务进程 **
+
+**底层OS如何根据port找到指定的进程---》uint16-->task_struct -->hash(基于端口号 key, value pcb地址) pcb 文件 文件缓冲区。**
+
+**pcb可能是多个数据结构的 点。多种数据结构的组合点。**
+
+**根据网络端口找到进程数据。 根据 pcb   和 port  的映射关系**
+
+**找到port就找到了进程的了。**
+
+
+
+**一个进程可以绑定多个端口号，但是一个端口号不能被多个进程绑定。**
+
+**我们在网络通信的过程中，IP+PORT标识唯一性  client-->server。除了数据，需要把自己的ip和port发给对方吗？需要的，我们还要发回来 **
+
+**除了数据，需要把自己的ip和port发给对方吗？需要的，我们还要发回来 **
+
+**未来发数据的时候，一定会  多发 一部分数据--以协议的形式呈现。**
+
+![image-20260116092542009](../picture/image-20260116092542009.png)
+
+**端口号是传输层协议的内容：**
+
+​	**传输层的端口号。**
+
+![image-20251217101115974](../picture/image-20251217101115974.png)
+
+ **一个进程可以绑定多个端口号，但是一个端口号不能被多个进程绑定。**
+
+ **我们在网络通信的过程中，IP+PORT标识唯一性  client-->server。除了数据，需要把自己的ip和port发给对方吗？需要的，我们还要发回来**
+
+ **未来发数据的时候，一定会  多发 一部分数据--以协议的形式呈现。**
+
+**服务端已经写死了的。**
+
+
+
+## 2TCP和UDP
+
+**传输层协议**
+
+**TCP协议：TCP 是一种面向连接的、可靠的、基于字节流的传输层通信协议。**
+
+​	**传输层协议**
+
+​	**有连接**
+
+​	**可靠传输**
+
+**面向字节流：TCP 传输数据的时候，不关心消息（message）边界，只把所有数据当成一串连续的字节流来传输。**
+
+**UDP协议：UDP 是一种无连接的、不可靠的传输层通信协议。**
+
+​	**传输层协议**
+
+​	**无连接**
+
+​	**不可靠传输**
+
+**面向数据报：面向数据报 = 有边界、每个消息独立传输，发送端的一个数据报对应接收端的一个数据报。**
+
+
+
+**面向数据报（UDP）：每个包独立、有边界、不能被拆或合并，可能丢失、乱序、不可靠但速度快。**
+
+**面向字节流（TCP）：数据无边界，是连续字节流，可能粘包、拆包，但可靠、顺序。**
+
+
+
+**不可靠和可靠是中性词。**
+
+**可靠是有成本的---这样的协议往往是复杂的---维护&&编码**
+
+**不可靠-----------这样的协议往往比较简单---维护和使用**
+
+**挑选合适的场景。**
+
+
+
+**TCP** 和 **UDP** 是两种核心的网络传输层协议，它们的英文全称和核心特点是：
+
+1. TCP
+
+*   **英文全称**：**T**ransmission **C**ontrol **P**rotocol
+*   **中文翻译**：**传输控制协议**
+*   **核心特点**：**面向连接的、可靠的、基于字节流的** 协议。
+    *   **连接导向**：通信前必须先建立“三次握手”连接，通信结束后有“四次挥手”断开连接。
+    *   **可靠传输**：通过确认、重传、排序、流量控制和拥塞控制等机制，确保数据包**不丢失、不重复、按顺序**到达。
+    *   **适用场景**：对数据准确性要求高，但可以容忍一定延迟的应用。例如：
+        *   **网页浏览**
+        *   **电子邮件**
+        *   **文件传输**
+
+2. UDP
+
+*   **英文全称**：**U**ser **D**atagram **P**rotocol
+*   **中文翻译**：**用户数据报协议**
+*   **核心特点**：**无连接的、不可靠的、基于数据报的** 协议。
+    *   **无连接**：直接发送数据，无需事先建立连接，开销小。
+    *   **不可靠传输**：发送数据后不确认对方是否收到，不保证数据包顺序，不进行重传。
+    *   **高效、低延迟**：由于没有复杂的控制机制，传输速度非常快。
+    *   **适用场景**：对实时性要求高，可以容忍少量数据丢失的应用。例如：
+        *   **在线视频/语音通话**
+        *   **网络直播**
+        *   **多人在线游戏**
+        *   **DNS查询**
+
+快速对比与比喻
+
+| 特性         | TCP                        | UDP                               |
+| :----------- | :------------------------- | :-------------------------------- |
+| **连接方式** | **面向连接**（如：打电话） | **无连接**（如：发短信/寄明信片） |
+| **可靠性**   | **高可靠**，确保数据完整   | **尽力而为**，可能丢失            |
+| **数据顺序** | **保证顺序**               | **不保证顺序**                    |
+| **传输速度** | **相对较慢**（有控制开销） | **非常快**（直接发送）            |
+| **头部开销** | 较大（20字节）             | 较小（8字节）                     |
+| **流量控制** | **有**（滑动窗口）         | **无**                            |
+| **拥塞控制** | **有**（复杂算法）         | **无**                            |
+| **典型应用** | HTTP、HTTPS、FTP、SSH      | DNS、DHCP、VoIP、在线游戏         |
+
+**与知名端口号的关系**
+
+你之前了解的**知名端口号**，实际上就是**基于TCP或UDP协议**的。一个服务会“绑定”在某个协议的某个端口上。
+
+*   例如：`TCP 80` 提供HTTP服务，`TCP 443` 提供HTTPS服务，`UDP 53` 常用于DNS查询。
+
+**简单总结：**
+记住两个关键句：
+
+*   **TCP：要可靠，就找它。** 像寄“挂号信”，确保送到，但慢一点。
+*   **UDP：要速度，就找它。** 像“广播喊话”，瞬间发出，不管你是否听到。
+
+
+
+## 3网络字节序
+
+**IP和PORT的字节序需要进行  主机序列和网络序列的。**
+
+**发送主机通常将发送缓冲区中的数据按内存地址从低到高的顺序发出** **加加比较方便**
+
+**c语言：小小小。小端。**
+
+**网络字节序列**
+
+**接受方，怎么知道是发送的数据是大小端？？**
+
+**规定网络中的数据都是大端。**
+
+**网络字节流：**
+
+**发送主机通常将发送缓冲区中的数据按内存地址从低到高的顺序发出。++简单**
+
+0x0102
+
+
+
+**网络字节序：网络字节序 = 规定使用大端字节序（Big-Endian）来表示多字节数据。**
+
+**h: host主机**
+
+**n: net网络**
+
+**l: long 32字节**
+
+**s: short 16字节**
+
+**uint32_t htonl(uint32_t hostlong);**
+
+**uint16_t htons(uint16_t hostshort);**
+
+**uint32_t ntohl(uint32_t netlong);**
+
+**uint16_t ntohs(uint16_t netshort);**
+
+
+
+![image-20251217103256005](../picture/image-20251217103256005.png)
+
+**其它 的数据默认处理的**
+
+![image-20260116094253614](../picture/image-20260116094253614.png)
+
+![image-20260116143557061](../picture/image-20260116143557061.png)
+
+**低地址开始发，同时也是低地址开始接收。**
+
+
+
+## 4SOCKET编程接口
+
+![image-20260320155007482](../picture/image-20260320155007482.png)
+
+**IP + PORT  == 套接字(SOCKET)**
+
+**socket:插头**
+
+
+
+**通信协议**
+
+**1网络套接字编程：跨主机和网络**
+
+**2原始套接字：**
+
+**3Unix域间套接字：**
+
+**三套不同的接口。只是设计一套接口，通过参数的不同，解决所有网络或者其他场景下的通信问题。**
+
+
+
+**多态**
+
+**struct sockadd_in   ipv4**
+
+**struct sockadd_in6  ipv6**
+
+**struct sockadd_un  unix**
+
+**设计这一套c语言不支持void***
+
+**操作系统级别的接口**
+
+**inet unix inet6。**
+
+![image-20251217104348773](../picture/image-20251217104348773.png)
+
+![image-20260116095711206](../picture/image-20260116095711206.png)
+
+**基类，这不就还是多态吗**
+
+**套接字编程的关键信息的。**
+
+**通信的协议 + ip + port。**
+
+
+
+## 5UDP编程
+
+**网络数据流动：局域网和全局网**
+
+**实际通行是主机的进程**
+
+**ip+port标识唯一性。通过网络进行相互通信。**
+
+**通信就是IO嘛。pid和需要port进行解耦。网络和OS进行解耦。**
+
+**网络字节序。大端**
+
+**socket接口**
+
+
 
 ```c++
+struct sockaddr_in 
+{
+    sa_family_t    sin_family;   // 地址族（协议族）
+    in_port_t      sin_port;     // 端口号（网络字节序）
+    struct in_addr sin_addr;     // IP 地址
+    unsigned char  sin_zero[8];  // 填充字节（对齐用）
+};
+
+struct in_addr 
+{
+	in_addr_t s_addr;            // 32位的IPv4地址，通常以网络字节顺序（大端序）存储 uint32_t;
+};
+
+```
+
+
+
+**服务器端口必须是确定的。**
+
+**服务器死循环，常驻内存进行。**
+
+**127.0.01 本地环回地址，不会经过物理层。服务器测试用的**
+
+**netstat  -nuap**
+
+**云服务器是虚拟化的服务器，不能直接bind你的公网IP**
+
+![image-20251218193740088](../picture/image-20251218193740088.png)
+
+
+
+![image-20251218193750849](../picture/image-20251218193750849.png)
+
+**服务器为什么bind INADDR_ANY**
+
+**可能通过这三个地址访问机器的**
+
+**IP1: 127.0.0.1     (环回地址，只能本机访问)
+IP2: 192.168.1.100 (局域网地址，内网可访问)
+IP3: 203.0.113.5   (公网地址，互联网可访问)**
+
+
+
+### 5.1socketAPI_udp
+
+```c++
+// 创建一个网络文件描述符
+int socket(int domain, int type, int protocol);
+// domain:AF_INET(PF_INET)
+// type:SOCK_STREAM, SOCK_DGRAM datagram(数据报的意思)
+// protocol:0
+// return value: file discriptor
+
+ void bzero(void *s, size_t n);
+
+// port的接口
+// htons
+// htonl
+// ntohs
+// ntohl
+
+// ip地址
+// 点分十进制转换成数字滴
+in_addr_t inet_addr(const char *cp); // internet address
+
+/*
 struct sockaddr_in
 {
-    sa_family_t    sin_family; /* address family: AF_INET */
-    in_port_t      sin_port;   /* port in network byte order */
-    struct in_addr sin_addr;   /* internet address */
- };
+	//1.通信的协议
+	//2.port
+	//3.ip 
+	
+	sa_family_t     sin_famiiy  // socketaddress_famiiy_type             socket internet family
+	in_port_t       sin_port    // internet_port_type                    socket internet port
+	struct in_addr  sin_addr.s_addr // Internet Address(Socket Address)  
+}
+*/
+
+
+ int bind(int socket, const struct sockaddr *address, socklen_t address_len);
+ // socket: file discriptor
+ // 
+
+// 127.0.0.1 本地环回地址测试用的。
+// 公网ip地址
+
+ ssize_t recvfrom(int sockfd, // 那个文件符读
+                  void *buf,  // 读到哪里
+                  size_t len, // 缓冲区的长度
+                  int flags,  // 0 阻塞式读取
+                  struct sockaddr *src_addr, // 谁发数据的，他的信息存在。输出型参数。sockaddr_in
+                  socklen_t *addrlen);
+
+char *inet_ntoa(struct in_addr in); // 网络字节序的数字转换成点分十进制的数据 Network To ASCII (network toaSCII)
+
+ssize_t sendto(int sockfd, 
+               const void *buf, 
+               size_t len, 
+               int flags,
+               const struct sockaddr *dest_addr, 
+               socklen_t addrlen);
+
+
 ```
+
+
 
 ```c++
-/* Internet address. */
- struct in_addr 
- {
-    uint32_t   s_addr;     /* address in network byte order */
- };
+/*
+函数,缩写含义,方向,老函数对应
+inet_pton(),Presentation → Numeric,字符串 → 二进制,inet_aton()
+inet_ntop(),Numeric → Presentation,二进制 → 字符串,inet_ntoa()
+a = ASCII / address（老函数）
+n = network / numeric
+p = presentation
+to = 转换方向
+*/
+
+ FILE *popen(const char *command, const char *type);
+// pipe+forck+exec* = popen
+// command:指令
+// type:
 ```
 
 
 
-### 4.2 IPv4 地址
-
-```c
-struct sockaddr_in address;
-
-memset(&address, 0, sizeof(address));
-address.sin_family = AF_INET;
-address.sin_port = htons(8080);
-address.sin_addr.s_addr = htonl(INADDR_ANY);
-```
-
-`INADDR_ANY` 用于服务器监听本机所有合适的 IPv4 地址，它不代表一个可以由客户端连接的远端地址。
-
-### 4.3 IPv6 地址
-
-IPv6 使用：
-
-```c
-struct sockaddr_in6
-```
+### 5-2socketAPI_tcp
 
 ```c++
-struct sockaddr_in6 
+// server
+int listen(int sockfd, int backlog);
+int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen); // 吃鱼吗？小二为你在线服务。
+// netstat -nltp
+
+// client
+  int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+
+ssize_t read(int fildes, void *buf, size_t nbyte);
+ssize_t write(int fildes, const void *buf, size_t nbyte);
+sighandler_t signal(int signum, sighandler_t handler);
+	// signal(SIGCHLD, SIG_IGN);
+```
+
+**一台机器的原因的**
+
+![image-20260322114422376](../picture/image-20260322114422376.png)
+
+
+
+**总结和复习**
+
+**服务器的写法**
+
+**1.服务器和接收信息的解耦。**
+
+**2.服务器初始化就是 a.创建套接字和b.绑定套接字    细节绑定:ip INADDR_ANY.  bind设置进内核去。bind的字节序，ip+port。**
+
+**3.死循环然后接收信息。然后回调函数处理接收的信息。**
+
+​	**1.发的信息是什么。还知道谁发的。**
+
+​	**2.读完数据了，然后处理。进行回调函数的。**
+
+​	**3.服务器的ip一般不明确指定的， 必须是知名的端口信息。**
+
+**客户端的写法**
+
+**1.我们访问，必须知道服务器的IP + PORT.**
+
+**2.创建套接字，不需要显示的bind 。 sendto信息的时候OS自动给你bind。(客户端存在port就行的。)**
+
+**3.发给谁。**
+
+
+
+## 6udp代码1.0
+
+**最基础的代码关于udp**
+
+### 服务端
+
+```c++
+#include "udpserver.hpp"
+#include <memory>
+
+using namespace std;
+using namespace server;
+
+static void usage()
 {
-      sa_family_t     sin6_family;   /* AF_INET6 */
-       in_port_t       sin6_port;     /* port number */
-       uint32_t        sin6_flowinfo; /* IPv6 flow information */
-       struct in6_addr sin6_addr;     /* IPv6 address */
-       uint32_t        sin6_scope_id; /* Scope ID (new in 2.4) */
-  };
+  cout<< "usage ：" << "./udpserver local_port" <<endl;
+}
 
-  struct in6_addr
+void handlerMessage(string clientip, uint16_t clientport, string message)
+{
+
+}
+
+
+int main(int agrc, char* argv[])
+{
+  if(agrc != 2)
   {
-       unsigned char   s6_addr[16];   /* IPv6 address */
-   };
+    usage();
+    exit(1);
+  }
+
+  uint16_t port = atoi(argv[1]);
+
+  std::unique_ptr<udpServe> usvr(new udpServe(handlerMessage, port));
+  usvr->init();
+  usvr->start();
+
+  return 0;
+}
+
 ```
 
-同时支持 IPv4/IPv6 和域名时，更推荐使用 `getaddrinfo` 与 `sockaddr_storage`，不要把程序结构写死为 IPv4。
-
-
-
-## 五、地址转换
-
-### 5.1 `inet_pton`
-
-把文本 IP 转为二进制地址：
-
-```c
-struct in_addr address;
-int rc = inet_pton(AF_INET, "192.0.2.10", &address);
-```
-
-返回值：
-
-- `1`：成功；
-- `0`：文本不是合法地址；
-- `-1`：地址族等参数错误。
-
-### 5.2 `inet_ntop`
-
-把二进制地址转为文本：
-
-```c
-char text[INET_ADDRSTRLEN];
-const char *result = inet_ntop(AF_INET, &address, text, sizeof(text));
-```
-
-IPv6 使用 `INET6_ADDRSTRLEN`。
-
-新代码优先使用 `inet_pton`/`inet_ntop`：
-
-- 支持 IPv4 和 IPv6；
-- 错误语义更清晰；
-- 输出缓冲区由调用者提供；
-- 避免历史 `inet_ntoa` 返回静态缓冲区带来的覆盖问题。
-
-### 5.3 域名解析 `getaddrinfo`
-
-```c
-#include <netdb.h>
-
-int getaddrinfo(const char *node,
-                const char *service,
-                const struct addrinfo *hints,
-                struct addrinfo **result);
-```
-
-它能处理域名、服务名、IPv4 和 IPv6。遍历返回链表逐个尝试，最后使用 `freeaddrinfo` 释放。
-
-## 六、创建套接字
-
-```c
-#include <sys/socket.h>
-
-int socket(int domain, int type, int protocol);
-```
-
-常见组合：
-
-```c
-socket(AF_INET, SOCK_STREAM, 0);  /* IPv4 TCP */
-socket(AF_INET, SOCK_DGRAM, 0);   /* IPv4 UDP */
-socket(AF_INET6, SOCK_STREAM, 0); /* IPv6 TCP */
-```
-
-返回新的文件描述符，失败返回 `-1`。
-
-Linux 可在类型中组合：
-
-```c
-socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-```
-
-这样能在创建时原子设置 close-on-exec 和非阻塞标志，减少多线程程序中的竞态窗口。
-
-## 七、UDP 编程流程
-
-### 7.1 UDP 服务端
-
-1. `socket(AF_INET, SOCK_DGRAM, 0)`；
-2. `bind` 到本地地址与端口；
-3. `recvfrom` 接收一个数据报并获得来源地址；
-4. `sendto` 向该来源返回数据；
-5. `close`。
-
-### 7.2 UDP 客户端
-
-1. 创建 UDP 套接字；
-2. 准备服务器地址；
-3. `sendto`；
-4. `recvfrom`；
-5. 关闭套接字。
-
-客户端通常可以不显式 `bind`，首次发送时内核会选择本地 IP 和临时端口。
-
-### 7.3 最小 UDP 回显服务端
-
-```c
-#define _POSIX_C_SOURCE 200809L
-
-#include <arpa/inet.h>
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+```c++
+#pragma once 
+#include <iostream>
+#include <string>
+#include <cerrno>
+#include <cstring>
+#include <sys/types.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <cstdlib>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <functional>
+using namespace std;
 
-int main(void)
+namespace server
 {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd == -1) {
-        perror("socket");
-        return EXIT_FAILURE;
+  const static string defaultIp = "0.0.0.0"; //todo
+  static const int gnum = 1024;
+  enum {USAGE_ERR, SOCKET_ERR = 2, BIND_ERR};
+  
+  typedef function<void (string, uint16_t,string)> func_t;
+
+class udpServe
+{
+public:
+  udpServe(const func_t& cb, const uint16_t &port, const std::string &ip = defaultIp)
+    :_callback(cb), _port(port),_ip(ip),_sockfd(-1)                 // 初始化服务器的 ip+port
+  {}
+
+  void init()
+  {   
+      // 返回值就是一个文件描述符, 就是一个open函数，类似的。
+      // 打开一个文件描述符号
+      
+      //1.文件描述符。
+      _sockfd = socket(AF_INET, SOCK_DGRAM, 0); //1.通信协议，2.字节流和数据报，3.协议 AF_INET IPV4  SOCK_DGRAM数据报。默认0
+      if(_sockfd == -1)
+      {
+        cerr<< "socket error " << "  : " << strerror(errno) <<endl;
+        exit(SOCKET_ERR);
+      }
+  
+      // 把文件描述符和ip+port链接起来的 。
+      //2.bind ip+port 
+      struct sockaddr_in local; // 定义了一个变量
+      bzero(&local, sizeof(local)); // 涉及结构体对其，然后填充零。
+      
+      // 三件套赋值
+      local.sin_family  = AF_INET;
+      local.sin_port = htons(_port); // 主机序列到网络序列 服务器绑定port.我是主机需要传输到网络里面去的。
+      /*
+       *local.sin_addr.s_addr = inet_addr(_ip.c_str());     // 1.string->uint32_t    2.htonl()
+       */
+      
+      local.sin_addr.s_addr = htonl(INADDR_ANY); // 任意地址bind。
+
+      int n = bind(_sockfd, (struct sockaddr*)&local, sizeof(local));
+      if(n == -1)
+      {
+        cerr<< "bind error " << "  : " << strerror(errno) <<endl;
+        exit(BIND_ERR);
+      }
+//UDP服务器正式完成
+  }
+
+  void start()
+  {
+// 服务器的本质就是一个死循环，常驻内存的进程。OS
+  
+    char buffer[gnum];
+    for(;;)
+    {
+      // recvfrom 读取数据 知道谁发送的
+      struct sockaddr_in peer;
+      socklen_t len = sizeof(peer);      
+      ssize_t s =recvfrom(_sockfd, buffer, sizeof(buffer)-1, 0, (struct sockaddr*)&peer, &len);
+      //1.数据是什么 2.谁发的的
+      
+      if(s > 0)
+      {
+        buffer[s] = 0;
+        string clientip = inet_ntoa(peer.sin_addr);  // 网络到主机 点分十进制
+        uint16_t clientport = ntohs(peer.sin_port);
+        string message = buffer;
+
+        // cout<< clientport << ":" <<  clientip << ":" << message <<endl; 
+        _callback(clientip, clientport, message);
+      }
+
     }
 
-    struct sockaddr_in local;
-    memset(&local, 0, sizeof(local));
-    local.sin_family = AF_INET;
-    local.sin_port = htons(9090);
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
 
-    if (bind(fd, (struct sockaddr *)&local, sizeof(local)) == -1) {
-        perror("bind");
-        close(fd);
-        return EXIT_FAILURE;
+  }
+  ~udpServe()
+  {
+
+
+  }
+private:
+  func_t _callback;
+  uint16_t _port;
+  std::string _ip; // 不建议绑定一款特定的ip
+  int _sockfd;
+};
+}
+
+```
+
+
+
+### 客户端
+
+```c++
+#include <iostream>
+#include "udpclient.hpp"
+#include <memory>
+
+using namespace std;
+using namespace client;
+
+static void usage()
+{
+  cout<< "usage ：" << "./udpserver ip port" <<endl;
+}
+
+// ./udpclient ip port
+
+int main(int argc, char* argv[])
+{
+  if(argc != 3)
+  {
+    usage();
+    exit(1);
+  }
+
+  string serverip =  argv[1];
+  uint16_t serverport = atoi(argv[2]);
+
+  unique_ptr<udpclient> ucli(new udpclient(serverip, serverport));
+
+  ucli->init();
+  ucli->run();
+
+
+
+  return 0;
+}
+
+```
+
+
+
+```c++
+#pragma once 
+#include <iostream>
+#include <string>
+#include <cerrno>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+using namespace std;
+
+
+namespace client 
+{
+class udpclient
+{
+public:
+  udpclient(const string& serverip, const uint16_t& serverport)
+    :_serverip(serverip)
+    ,_serverport(serverport)
+    ,_sockfd(-1)
+    ,_quit(false)
+  {}
+
+  void init()
+  {
+      //1.文件描述符。
+      _sockfd = socket(AF_INET, SOCK_DGRAM, 0); //1.通信协议，2.字节流和数据报，3.协议 AF_INET IPV4  SOCK_DGRAM数据报。默认0
+      if(_sockfd == -1)
+      {
+        cerr<< "socket error " << "  : " << strerror(errno) <<endl;
+        exit(1);
+      }
+      //客户端必须bind，不需要显示的bind。 存在即可。
+      //写服务器是一家公司，客户端是无数家公司。
+      //os帮你合理安排端口资源
+      //什么时候bind
+
+
+  }
+
+  void run()
+  {
+    struct sockaddr_in server;
+    memset(&server, 0, sizeof(server));
+
+    server.sin_family = AF_INET;
+    server.sin_addr.s_addr = inet_addr(_serverip.c_str());
+    server.sin_port = htons(_serverport);
+
+    string message;
+    while(!_quit)
+    {
+      cout<<"message enter#";
+      cin>>message;
+      sendto(_sockfd, message.c_str(), message.size(), 0, (struct sockaddr*)&server, sizeof(server));
     }
+  }
+  ~udpclient()
+  {
 
-    for (;;) {
-        unsigned char buffer[2048];
-        struct sockaddr_storage peer;
-        socklen_t peer_length = sizeof(peer);
+  }
 
-        ssize_t n = recvfrom(fd, buffer, sizeof(buffer), 0,
-                             (struct sockaddr *)&peer, &peer_length);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            perror("recvfrom");
-            break;
-        }
+private:
+  string _serverip;
+  uint16_t _serverport;
+  int _sockfd;
+  bool _quit;
+};
+}
 
-        ssize_t sent = sendto(fd, buffer, (size_t)n, 0,
-                              (struct sockaddr *)&peer, peer_length);
-        if (sent < 0) {
-            perror("sendto");
-        } else if (sent != n) {
-            fputs("unexpected partial UDP send\n", stderr);
-        }
+```
+
+
+
+## 7udp代码2.0
+
+**服务器是一个进程，死循环，知名端口。**
+
+```c++
+      struct sockaddr_in local; // 定义了一个变量
+      bzero(&local, sizeof(local)); // 涉及结构体对其，然后填充零。
+
+      local.sin_family  = AF_INET;
+      local.sin_port = htons(_port); // 主机序列到网络序列 服务器绑定port.我是主机需要传输到网络里面去的
+      local.sin_addr.s_addr = htonl(INADDR_ANY); // 任意地址bind。
+```
+
+**udp 创建套接字和bind。**
+
+**bind设置内核**
+
+**字节序列注意**
+
+**recvfrom能够知道谁发的，输出型参数。**
+
+**回调函数，实现数据的接收和使用解耦。**
+
+**客户端不需要显示的bind，OS自动帮你bind。 客户单只需存在端口就行，是谁不重要的！！**
+
+**两板斧**
+
+**支持翻译软件**
+
+### 服务端
+
+```c++
+#include "udpserver.hpp"
+#include <unordered_map>
+#include <memory>
+#include <fstream>
+#include <signal.h>
+
+using namespace std;
+using namespace server;
+
+static void usage()
+{
+  cout<< "usage ：" << "./udpserver local_port" <<endl;
+}
+
+const std::string dicttxt = "./dict.txt";
+unordered_map<string, string> dict;
+// apple:苹果
+static bool cutString(const string& target, string* s1, string* s2, const string& sep)
+{
+  auto pos = target.find(sep);
+  if(pos == string::npos) return false;
+  *s1 = target.substr(0, pos);  // apple:苹果
+  *s2 = target.substr(pos + sep.size()); // 苹果
+  return true;
+}
+
+static void initDict()
+{
+  ifstream in(dicttxt, std::ios::binary);
+  if(!in.is_open())
+  {
+    std::cerr<< "open_cerr : " << dicttxt <<endl;
+    exit(OPEN_ERR);
+  }
+
+  string line;
+  string key, value;
+  while(getline(in, line))
+  {
+    // cout<< line <<endl;
+    if(cutString(line, &key, &value, ":"))
+    {
+      dict.insert(make_pair(key, value));
     }
+  }
+  cout<< "load dict success"<<endl;
+  in.close();
+}
 
-    close(fd);
-    return EXIT_FAILURE;
+static void debugPrint()
+{
+  for(const auto& dt : dict)
+  {
+    cout<< dt.first << " # " << dt.second <<endl;
+  }
+}
+
+void reload(int sig)
+{
+  (void)sig;
+  initDict();
+}
+void handlerMessage(int socket, string clientip, uint16_t clientport, string message)
+{
+  string respose_message;
+  auto iter = dict.find(message);
+  if(iter == dict.end()) respose_message = "ukonwn";
+  else respose_message = iter->second;
+
+  // 构建开始返回
+  struct sockaddr_in client;
+  bzero(&client, sizeof(client));
+  client.sin_family = AF_INET;
+  client.sin_port = htons(clientport);
+  client.sin_addr.s_addr = inet_addr(clientip.c_str());
+
+  sendto(socket, respose_message.c_str(), respose_message.size(), 0, (struct sockaddr*)&client, sizeof(client));
+}
+
+
+int main(int agrc, char* argv[])
+{
+  if(agrc != 2)
+  {
+    usage();
+    exit(1);
+  }
+
+  initDict();
+  // debugPrint();
+  signal(2,reload);
+
+  uint16_t port = atoi(argv[1]);
+
+  std::unique_ptr<udpServe> usvr(new udpServe(handlerMessage, port));
+  usvr->init();
+  usvr->start();
+
+  return 0;
+}
+
+```
+
+
+
+```c++
+#pragma once 
+#include <iostream>
+#include <string>
+#include <cerrno>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <functional>
+using namespace std;
+
+namespace server
+{
+  const static string defaultIp = "0.0.0.0"; //todo
+  static const int gnum = 1024;
+  enum {USAGE_ERR, SOCKET_ERR = 2, BIND_ERR,  OPEN_ERR};
+  typedef function<void (int, string, uint16_t,string)> func_t;
+
+class udpServe
+{
+public:
+  udpServe(const func_t& cb, const uint16_t &port, const std::string &ip = defaultIp)
+    :_callback(cb), _port(port), _ip(ip), _sockfd(-1)                 // 初始化服务器的 ip+port
+  {}
+
+  void init()
+  {   
+      // 返回值就是一个文件描述符, 就是一个open函数，类似的。
+      // 打开一个文件描述符号
+      
+      //1.文件描述符。
+      _sockfd = socket(AF_INET, SOCK_DGRAM, 0); //1.通信协议，2.字节流和数据报，3.协议 AF_INET IPV4  SOCK_DGRAM数据报。默认0
+      if(_sockfd == -1)
+      {
+        cerr<< "socket error " << "  : " << strerror(errno) <<endl;
+        exit(SOCKET_ERR);
+      }
+  
+      // 把文件描述符和ip+port链接起来的 。
+      //2.bind ip+port 
+      struct sockaddr_in local; // 定义了一个变量
+      bzero(&local, sizeof(local)); // 涉及结构体对其，然后填充零。
+      
+      // 三件套赋值
+      local.sin_family  = AF_INET;
+      local.sin_port = htons(_port); // 主机序列到网络序列 服务器绑定port.我是主机需要传输到网络里面去的。
+      /*
+       *local.sin_addr.s_addr = inet_addr(_ip.c_str());     // 1.string->uint32_t    2.htonl()
+       */
+      
+      local.sin_addr.s_addr = htonl(INADDR_ANY); // 任意地址bind。
+
+      int n = bind(_sockfd, (struct sockaddr*)&local, sizeof(local));
+      if(n == -1)
+      {
+        cerr<< "bind error " << "  : " << strerror(errno) <<endl;
+        exit(BIND_ERR);
+      }
+//UDP服务器正式完成
+  }
+
+  void start()
+  {
+// 服务器的本质就是一个死循环，常驻内存的进程。OS
+  
+    char buffer[gnum];
+    for(;;)
+    {
+      // recvfrom 读取数据 知道谁发送的
+      struct sockaddr_in peer;
+      socklen_t len = sizeof(peer);      
+      ssize_t s =recvfrom(_sockfd, buffer, sizeof(buffer)-1, 0, (struct sockaddr*)&peer, &len);
+      //1.数据是什么 2.谁发的的
+      
+      if(s > 0)
+      {
+        buffer[s] = 0;
+        string clientip = inet_ntoa(peer.sin_addr);  // 网络到主机 点分十进制
+        uint16_t clientport = ntohs(peer.sin_port);
+        string message = buffer;
+
+         cout<< clientport << ":" <<  clientip << ":" << message <<endl; 
+        _callback(_sockfd, clientip, clientport, message);
+      }
+    }
+  }
+  ~udpServe()
+  {}
+
+private:
+  func_t _callback;
+  uint16_t _port;
+  std::string _ip; // 不建议绑定一款特定的ip
+  int _sockfd;
+};
+}
+
+```
+
+
+
+### 客户端
+
+```c++
+#include <iostream>
+#include "udpclient.hpp"
+#include <memory>
+
+using namespace std;
+using namespace client;
+
+static void usage()
+{
+  cout<< "usage ：" << "./udpserver ip port" <<endl;
+}
+
+// ./udpclient ip port
+
+int main(int argc, char* argv[])
+{
+  if(argc != 3)
+  {
+    usage();
+    exit(1);
+  }
+
+  string serverip =  argv[1];
+  uint16_t serverport = atoi(argv[2]);
+
+  unique_ptr<udpclient> ucli(new udpclient(serverip, serverport));
+
+  ucli->init();
+  ucli->run();
+  return 0;
 }
 ```
 
-测试：
 
-```bash
-gcc -std=c11 -Wall -Wextra -Wpedantic udp_echo.c -o udp_echo
-./udp_echo
-```
 
-另一个终端：
-
-```bash
-printf 'hello udp\n' | nc -u -w 1 127.0.0.1 9090
-```
-
-### 7.4 UDP 必须考虑的问题
-
-- 数据报可能丢失、重复、乱序；
-- 接收缓冲区不足时数据报会被截断或丢弃；
-- 一个 `recvfrom` 对应读取一个数据报，不会把两个数据报合并成一个；
-- 发送过大的 UDP 数据报可能触发 IP 分片，丢失风险增大；
-- 应用需要自行设计请求 ID、重试、去重和超时；
-- `sendto` 成功只表示数据交给本机协议栈，不代表对端应用已经收到。
-
-## 八、TCP 服务端流程
-
-### 8.1 `bind`
-
-```c
-int bind(int sockfd,
-         const struct sockaddr *address,
-         socklen_t address_length);
-```
-
-它把套接字与本地地址绑定。服务器通常绑定固定端口，客户端通常由内核自动选择临时端口。
-
-### 8.2 `listen`
-
-```c
-int listen(int sockfd, int backlog);
-```
-
-它把流式套接字转换为监听套接字。`backlog` 是等待连接队列的重要提示值，但实际有效上限还受内核设置和实现影响，不能简单解释成“服务器最多只能连接 backlog 个客户端”。
-
-### 8.3 `accept`
-
-```c
-int accept(int listen_fd,
-           struct sockaddr *peer,
-           socklen_t *peer_length);
-```
-
-`accept` 返回一个**新的已连接套接字**：
-
-- 监听套接字继续负责接收新连接；
-- 已连接套接字负责与一个客户端收发数据。
-
-这就像接待台和服务窗口：接待台不能拿去与每位顾客完成全部业务。
-
-Linux 还提供：
-
-```c
-int accept4(int sockfd, struct sockaddr *addr,
-            socklen_t *addrlen, int flags);
-```
-
-可使用 `SOCK_CLOEXEC | SOCK_NONBLOCK` 原子设置新描述符属性。
-
-### 8.4 服务端调用顺序
-
-```text
-socket -> setsockopt(可选) -> bind -> listen
-       -> accept -> recv/send -> close(连接)
-       -> accept 下一条连接
-```
-
-## 九、TCP 客户端流程
-
-```text
-解析地址 -> socket -> connect -> send/recv -> close
-```
-
-```c
-int connect(int sockfd,
-            const struct sockaddr *address,
-            socklen_t address_length);
-```
-
-阻塞套接字的 `connect` 通常等待连接成功或失败。非阻塞 `connect` 可能返回 `-1/EINPROGRESS`，之后要监控可写事件并使用 `getsockopt(SO_ERROR)` 判断最终结果，不能只看到“可写”就认为连接成功。
-
-## 十、完整 TCP 回显服务端
-
-下面示例为便于理解采用“一次处理一个连接”的迭代模型。它展示了正确的部分读写、`EINTR`、`SIGPIPE` 和描述符清理。
-
-```c
-#define _POSIX_C_SOURCE 200809L
-
-#include <arpa/inet.h>
-#include <errno.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+```c++
+#pragma once 
+#include <iostream>
+#include <string>
+#include <cerrno>
+#include <cstring>
+#include <sys/types.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <cstdlib>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+using namespace std;
 
-static int send_all(int fd, const void *buffer, size_t length)
+namespace client 
 {
-    const unsigned char *p = buffer;
+class udpclient
+{
+public:
+  udpclient(const string& serverip, const uint16_t& serverport)
+    :_serverip(serverip)
+    ,_serverport(serverport)
+    ,_sockfd(-1)
+    ,_quit(false)
+  {}
 
-    while (length > 0) {
-        ssize_t n = send(fd, p, length, MSG_NOSIGNAL);
-        if (n > 0) {
-            p += (size_t)n;
-            length -= (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        return -1;
+  void init()
+  {
+      //1.文件描述符。
+      _sockfd = socket(AF_INET, SOCK_DGRAM, 0); //1.通信协议，2.字节流和数据报，3.协议 AF_INET IPV4  SOCK_DGRAM数据报。默认0
+      if(_sockfd == -1)
+      {
+        cerr<< "socket error " << "  : " << strerror(errno) <<endl;
+        exit(1);
+      }
+      //客户端必须bind，不需要显示的bind。 存在即可。
+      //写服务器是一家公司，客户端是无数家公司。
+      //os帮你合理安排端口资源
+      //什么时候bind
+
+
+  }
+
+  void run()
+  {
+    struct sockaddr_in server;
+    memset(&server, 0, sizeof(server));
+
+    server.sin_family = AF_INET;
+    server.sin_addr.s_addr = inet_addr(_serverip.c_str());
+    server.sin_port = htons(_serverport);
+
+    string message;
+    while(!_quit)
+    {
+      cout<<"message enter#";
+      cin>>message;
+      sendto(_sockfd, message.c_str(), message.size(), 0, (struct sockaddr*)&server, sizeof(server));
+      
+      char buffer[1024];
+      struct sockaddr_in temp;
+      socklen_t temp_len = sizeof(temp);
+      size_t n = recvfrom(_sockfd, buffer, sizeof(buffer)-1, 0, (struct sockaddr*)&temp, &temp_len);
+      if(n>0) buffer[n] = 0;
+      cout<< "服务器的翻译结果："<< buffer <<endl;
     }
+  }
+  ~udpclient()
+  {
+  }
+
+private:
+  string _serverip;
+  uint16_t _serverport;
+  int _sockfd;
+  bool _quit;
+};
+}
+```
+
+
+
+## 8udp代码3.0
+
+### 服务端
+
+```c++
+#include "udpserver.hpp"
+#include <unordered_map>
+#include <memory>
+#include <fstream>
+#include <signal.h>
+
+using namespace std;
+using namespace server;
+
+static void usage()
+{
+  cout<< "usage ：" << "./udpserver local_port" <<endl;
+}
+
+const std::string dicttxt = "./dict.txt";
+unordered_map<string, string> dict;
+// apple:苹果
+static bool cutString(const string& target, string* s1, string* s2, const string& sep)
+{
+  auto pos = target.find(sep);
+  if(pos == string::npos) return false;
+  *s1 = target.substr(0, pos);  // apple:苹果
+  *s2 = target.substr(pos + sep.size()); // 苹果
+  return true;
+}
+
+static void initDict()
+{
+  ifstream in(dicttxt, std::ios::binary);
+  if(!in.is_open())
+  {
+    std::cerr<< "open_cerr : " << dicttxt <<endl;
+    exit(OPEN_ERR);
+  }
+
+  string line;
+  string key, value;
+  while(getline(in, line))
+  {
+    // cout<< line <<endl;
+    if(cutString(line, &key, &value, ":"))
+    {
+      dict.insert(make_pair(key, value));
+    }
+  }
+  cout<< "load dict success"<<endl;
+  in.close();
+}
+
+static void debugPrint()
+{
+  for(const auto& dt : dict)
+  {
+    cout<< dt.first << " # " << dt.second <<endl;
+  }
+}
+
+void reload(int sig)
+{
+  (void)sig;
+  initDict();
+}
+void handlerMessage(int socket, string clientip, uint16_t clientport, string message)
+{
+  string respose_message;
+  auto iter = dict.find(message);
+  if(iter == dict.end()) respose_message = "ukonwn";
+  else respose_message = iter->second;
+
+  // 构建开始返回
+  struct sockaddr_in client;
+  bzero(&client, sizeof(client));
+  client.sin_family = AF_INET;
+  client.sin_port = htons(clientport);
+  client.sin_addr.s_addr = inet_addr(clientip.c_str());
+
+  sendto(socket, respose_message.c_str(), respose_message.size(), 0, (struct sockaddr*)&client, sizeof(client));
+}
+
+
+void exeCommand(int socket, string clientip, uint16_t clientport, string cmd)
+{
+
+  if(cmd.find("rm") != string::npos)
+  {
+    cout<<"this error execution" <<endl;
+  }
+
+   string respose;
+   FILE* fp = popen(cmd.c_str(), "r");
+   if(fp == nullptr)
+   {
+     respose = cmd + "exex failde";
+   }
+  
+   char line[1024];
+   while(fgets(line, sizeof(line), fp))
+   {
+      respose += line;
+   }
+   pclose(fp);
+  // 构建开始返回
+  struct sockaddr_in client;
+  bzero(&client, sizeof(client));
+  client.sin_family = AF_INET;
+  client.sin_port = htons(clientport);
+  client.sin_addr.s_addr = inet_addr(clientip.c_str());
+
+  sendto(socket, respose.c_str(), respose.size(), 0, (struct sockaddr*)&client, sizeof(client));
+}
+
+int main(int agrc, char* argv[])
+{
+  if(agrc != 2)
+  {
+    usage();
+    exit(1);
+  }
+
+  initDict();
+  // debugPrint();
+  signal(2,reload);
+
+  uint16_t port = atoi(argv[1]);
+
+  /*
+   *std::unique_ptr<udpServe> usvr(new udpServe(handlerMessage, port));
+   */
+  std::unique_ptr<udpServe> usvr(new udpServe(exeCommand, port));
+  usvr->init();
+  usvr->start();
+
+  return 0;
+}
+
+```
+
+
+
+```c++
+#pragma once 
+#include <iostream>
+#include <string>
+#include <cerrno>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <functional>
+using namespace std;
+
+namespace server
+{
+  const static string defaultIp = "0.0.0.0"; //todo
+  static const int gnum = 1024;
+  enum {USAGE_ERR, SOCKET_ERR = 2, BIND_ERR,  OPEN_ERR};
+  typedef function<void (int, string, uint16_t,string)> func_t;
+
+class udpServe
+{
+public:
+  udpServe(const func_t& cb, const uint16_t &port, const std::string &ip = defaultIp)
+    :_callback(cb), _port(port), _ip(ip), _sockfd(-1)                 // 初始化服务器的 ip+port
+  {}
+
+  void init()
+  {   
+      // 返回值就是一个文件描述符, 就是一个open函数，类似的。
+      // 打开一个文件描述符号
+      
+      //1.文件描述符。
+      _sockfd = socket(AF_INET, SOCK_DGRAM, 0); //1.通信协议，2.字节流和数据报，3.协议 AF_INET IPV4  SOCK_DGRAM数据报。默认0
+      if(_sockfd == -1)
+      {
+        cerr<< "socket error " << "  : " << strerror(errno) <<endl;
+        exit(SOCKET_ERR);
+      }
+  
+      // 把文件描述符和ip+port链接起来的 。
+      //2.bind ip+port 
+      struct sockaddr_in local; // 定义了一个变量
+      bzero(&local, sizeof(local)); // 涉及结构体对其，然后填充零。
+      
+      // 三件套赋值
+      local.sin_family  = AF_INET;
+      local.sin_port = htons(_port); // 主机序列到网络序列 服务器绑定port.我是主机需要传输到网络里面去的。
+      /*
+       *local.sin_addr.s_addr = inet_addr(_ip.c_str());     // 1.string->uint32_t    2.htonl()
+       */
+      
+      local.sin_addr.s_addr = htonl(INADDR_ANY); // 任意地址bind。
+
+      int n = bind(_sockfd, (struct sockaddr*)&local, sizeof(local));
+      if(n == -1)
+      {
+        cerr<< "bind error " << "  : " << strerror(errno) <<endl;
+        exit(BIND_ERR);
+      }
+//UDP服务器正式完成
+  }
+
+  void start()
+  {
+// 服务器的本质就是一个死循环，常驻内存的进程。OS
+  
+    char buffer[gnum];
+    for(;;)
+    {
+      // recvfrom 读取数据 知道谁发送的
+      struct sockaddr_in peer;
+      socklen_t len = sizeof(peer);      
+      ssize_t s =recvfrom(_sockfd, buffer, sizeof(buffer)-1, 0, (struct sockaddr*)&peer, &len);
+      //1.数据是什么 2.谁发的的
+      
+      if(s > 0)
+      {
+        buffer[s] = 0;
+        string clientip = inet_ntoa(peer.sin_addr);  // 网络到主机 点分十进制
+        uint16_t clientport = ntohs(peer.sin_port);
+        string message = buffer;
+
+         cout<< clientport << ":" <<  clientip << ":" << message <<endl; 
+        _callback(_sockfd, clientip, clientport, message);
+      }
+    }
+  }
+  ~udpServe()
+  {}
+
+private:
+  func_t _callback;
+  uint16_t _port;
+  std::string _ip; // 不建议绑定一款特定的ip
+  int _sockfd;
+};
+}
+
+```
+
+
+
+### 客户端
+
+```c++
+#include <iostream>
+#include "udpclient.hpp"
+#include <memory>
+
+using namespace std;
+using namespace client;
+
+static void usage()
+{
+  cout<< "usage ：" << "./udpserver ip port" <<endl;
+}
+
+// ./udpclient ip port
+
+int main(int argc, char* argv[])
+{
+  if(argc != 3)
+  {
+    usage();
+    exit(1);
+  }
+
+  string serverip =  argv[1];
+  uint16_t serverport = atoi(argv[2]);
+
+  unique_ptr<udpclient> ucli(new udpclient(serverip, serverport));
+
+  ucli->init();
+  ucli->run();
+  return 0;
+}
+```
+
+
+
+````c++
+#pragma once 
+#include <iostream>
+#include <string>
+#include <cerrno>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+using namespace std;
+
+namespace client 
+{
+class udpclient
+{
+public:
+  udpclient(const string& serverip, const uint16_t& serverport)
+    :_serverip(serverip)
+    ,_serverport(serverport)
+    ,_sockfd(-1)
+    ,_quit(false)
+  {}
+
+  void init()
+  {
+      //1.文件描述符。
+      _sockfd = socket(AF_INET, SOCK_DGRAM, 0); //1.通信协议，2.字节流和数据报，3.协议 AF_INET IPV4  SOCK_DGRAM数据报。默认0
+      if(_sockfd == -1)
+      {
+        cerr<< "socket error " << "  : " << strerror(errno) <<endl;
+        exit(1);
+      }
+      //客户端必须bind，不需要显示的bind。 存在即可。
+      //写服务器是一家公司，客户端是无数家公司。
+      //os帮你合理安排端口资源
+      //什么时候bind
+  }
+
+  void run()
+  {
+    struct sockaddr_in server;
+    memset(&server, 0, sizeof(server));
+
+    server.sin_family = AF_INET;
+    server.sin_addr.s_addr = inet_addr(_serverip.c_str());
+    server.sin_port = htons(_serverport);
+
+    string message;
+    char cmdlinne[1024];
+    while(!_quit)
+    {
+
+      cout<<"message enter#";
+      fgets(cmdlinne, sizeof(cmdlinne), stdin);
+      message = cmdlinne;
+
+      sendto(_sockfd, message.c_str(), message.size(), 0, (struct sockaddr*)&server, sizeof(server));
+      
+      char buffer[1024];
+      struct sockaddr_in temp;
+      socklen_t temp_len = sizeof(temp);
+      size_t n = recvfrom(_sockfd, buffer, sizeof(buffer)-1, 0, (struct sockaddr*)&temp, &temp_len);
+      if(n>0) buffer[n] = 0;
+      cout<< "服务器的翻译结果：\n"<< buffer <<endl;
+    }
+  }
+  ~udpclient()
+  {
+  }
+
+private:
+  string _serverip;
+  uint16_t _serverport;
+  int _sockfd;
+  bool _quit;
+};
+}
+
+````
+
+## 9udp代码4.0
+
+### 客户端
+
+
+
+### 服务端
+
+
+
+## 10tcp代码1.0
+
+**netstat  指令**
+
+![image-20260117151351424](../picture/image-20260117151351424.png)
+
+![image-20260117184920889](../picture/image-20260117184920889.png)
+
+![image-20260117184855852](../picture/image-20260117184855852.png)
+
+### 客户端
+
+```c++
+#include "tcpClient.hpp"
+#include <memory>
+using namespace std;
+
+static void Usage(string proc)
+{
+  cout<< "Usage:\n \t  "<< proc << "  serverip serverpor \n\n";
+}
+
+// ./tcpclient serverip serverport
+// ./tcpclient 127.0.0.1 8080
+int main(int argc, char* argv[])
+{
+    if(argc != 3)
+    {
+        Usage(argv[0]);
+        exit(1);
+    }
+
+    string serverip = argv[1];
+    uint16_t serverport = atoi(argv[2]);
+    unique_ptr<TcpClient>  tcli(new TcpClient(serverip, serverport));
+
+    tcli->initClient();
+    tcli->start();
+// 一般而言，tcp确实在查找的时候建立链接成功，只会有一条链接！
+// 今天呢，我们做测试，clietn和server在一台机器上的。
 
     return 0;
 }
-
-static void serve_connection(int client_fd)
-{
-    unsigned char buffer[4096];
-
-    for (;;) {
-        ssize_t n = recv(client_fd, buffer, sizeof(buffer), 0);
-        if (n > 0) {
-            if (send_all(client_fd, buffer, (size_t)n) == -1) {
-                perror("send");
-                return;
-            }
-            continue;
-        }
-        if (n == 0) {
-            return;
-        }
-        if (errno == EINTR) {
-            continue;
-        }
-        perror("recv");
-        return;
-    }
-}
-
-int main(void)
-{
-    int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd == -1) {
-        perror("socket");
-        return EXIT_FAILURE;
-    }
-
-    int reuse = 1;
-    if (setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR,
-                   &reuse, sizeof(reuse)) == -1) {
-        perror("setsockopt SO_REUSEADDR");
-        close(listen_fd);
-        return EXIT_FAILURE;
-    }
-
-    struct sockaddr_in local;
-    memset(&local, 0, sizeof(local));
-    local.sin_family = AF_INET;
-    local.sin_port = htons(9090);
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-
-    if (bind(listen_fd, (struct sockaddr *)&local, sizeof(local)) == -1) {
-        perror("bind");
-        close(listen_fd);
-        return EXIT_FAILURE;
-    }
-
-    if (listen(listen_fd, SOMAXCONN) == -1) {
-        perror("listen");
-        close(listen_fd);
-        return EXIT_FAILURE;
-    }
-
-    for (;;) {
-        struct sockaddr_in peer;
-        socklen_t peer_length = sizeof(peer);
-
-        int client_fd = accept(listen_fd,
-                               (struct sockaddr *)&peer,
-                               &peer_length);
-        if (client_fd == -1) {
-            if (errno == EINTR) {
-                continue;
-            }
-            perror("accept");
-            break;
-        }
-
-        char ip[INET_ADDRSTRLEN];
-        const char *text = inet_ntop(AF_INET, &peer.sin_addr,
-                                     ip, sizeof(ip));
-        printf("client %s:%u connected\n",
-               text != NULL ? text : "?",
-               (unsigned)ntohs(peer.sin_port));
-
-        serve_connection(client_fd);
-        close(client_fd);
-    }
-
-    close(listen_fd);
-    return EXIT_FAILURE;
-}
 ```
 
-编译运行：
 
-```bash
-gcc -std=c11 -Wall -Wextra -Wpedantic tcp_echo_server.c -o tcp_echo_server
-./tcp_echo_server
-```
 
-测试：
-
-```bash
-nc 127.0.0.1 9090
-```
-
-## 十一、一个支持域名的 TCP 客户端
-
-```c
-#define _POSIX_C_SOURCE 200809L
-
-#include <errno.h>
-#include <netdb.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+```c++
+#pragma once
+#include <iostream>
+#include <string>
+#include <cstring>
+#include <sys/types.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 
-static int connect_to(const char *host, const char *service)
+#define NUM 1024
+using namespace std;
+
+class TcpClient
 {
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
+public:
+    TcpClient(const std::string& serverip, uint16_t serverport)
+        : _sock(-1), _serverip(serverip), _serverport(serverport)
+    {}
 
-    struct addrinfo *addresses = NULL;
-    int rc = getaddrinfo(host, service, &hints, &addresses);
-    if (rc != 0) {
-        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(rc));
-        return -1;
+    // 初始化客户端
+    void initClient()
+    {
+        // 1. 创建套接字
+        _sock = socket(AF_INET, SOCK_STREAM, 0);
+        if (_sock < 0)
+        {
+            std::cerr << "socket create error" << std::endl;
+            exit(2);
+        }
+        //tcp和先udp都是一样的
+        // 客户端无需显示 bind，只需要 connect
+        // os自动随机管理端口资源
     }
 
-    int fd = -1;
-    for (struct addrinfo *p = addresses; p != NULL; p = p->ai_next) {
-        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (fd == -1) {
-            continue;
-        }
+    // 启动 client
+    bool start()
+    {
+        struct sockaddr_in server;
+        memset(&server, 0, sizeof(server));
+        server.sin_family = AF_INET;
+        server.sin_port = htons(_serverport);
+        server.sin_addr.s_addr = inet_addr(_serverip.c_str());
 
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
-            break;
+        // connect
+        // 发起链接给_listensock发消息，我们来到了的
+        // 客户端就是发起请求的，accept就接收到，并创建一个新的文件描述符。
+        if (connect(_sock, (struct sockaddr*)&server, sizeof(server)) != 0)
+        {
+            std::cerr << "socket connect error" << std::endl;
+            return false;
         }
+        else 
+        {
+            // 成功连接后开始消息收发
+            string msg;
+            char buffer[NUM];
+            while (true)
+            {
+                cout << "Enter # ";
+                std::getline(std::cin, msg);
 
-        close(fd);
-        fd = -1;
+                // 写入服务器
+                ssize_t s = write(_sock, msg.c_str(), msg.size());
+                if (s <= 0)
+                {
+                    cerr << "write failed" << endl;
+                    break;
+                }
+
+                // 读回显
+                ssize_t n = read(_sock, buffer, sizeof(buffer) - 1);
+                if (n > 0)
+                {
+                    buffer[n] = '\0';
+                    cout << "Server回显# " << buffer << endl;
+                }
+                else if (n == 0)
+                {
+                    cout << "Server 关闭连接" << endl;
+                    break;
+                }
+                else
+                {
+                    cerr << "read failed" << endl;
+                    break;
+                }
+            }
+        }
+        return true;
     }
 
-    freeaddrinfo(addresses);
-    return fd;
+    ~TcpClient()
+    {
+        if (_sock >= 0) close(_sock);
+    }
+private:
+    int _sock;
+    std::string _serverip; // 服务器的数据
+    uint16_t _serverport;  // 修正类型
+};
+
+```
+
+
+
+### 服务端
+
+```c++
+#include "tcpServer.hpp"
+#include <memory>
+
+using namespace server;
+using namespace std;
+
+static void Usage(string proc)
+{
+  cout<< "Usage:\n \t  "<< proc << "  local_port\n\n";
 }
 
-int main(int argc, char **argv)
+// tcp和udp启动一模一样的
+// ./tcpserver port 
+int main(int argc, char* argv[])
 {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s HOST PORT\n", argv[0]);
-        return EXIT_FAILURE;
-    }
 
-    int fd = connect_to(argv[1], argv[2]);
-    if (fd == -1) {
-        fputs("unable to connect\n", stderr);
-        return EXIT_FAILURE;
-    }
+  if(argc != 2)
+  {
+    Usage(argv[0]);
+    exit(USAGE_ERR);
+  }
 
-    const char request[] = "hello tcp\n";
-    size_t offset = 0;
-    while (offset < sizeof(request) - 1) {
-        ssize_t n = send(fd, request + offset,
-                         sizeof(request) - 1 - offset,
-                         MSG_NOSIGNAL);
-        if (n > 0) {
-            offset += (size_t)n;
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else {
-            perror("send");
-            close(fd);
-            return EXIT_FAILURE;
-        }
-    }
+  uint16_t port = atoi(argv[1]);
+  unique_ptr<TcpServer> tsvr(new TcpServer());
+  tsvr->initServer(); // 初始化
+  tsvr->start();      // 启动服务器
 
-    char buffer[256];
-    ssize_t n;
-    do {
-        n = recv(fd, buffer, sizeof(buffer), 0);
-    } while (n < 0 && errno == EINTR);
 
-    if (n > 0) {
-        fwrite(buffer, 1, (size_t)n, stdout);
-    } else if (n < 0) {
-        perror("recv");
-    }
-
-    close(fd);
-    return n < 0 ? EXIT_FAILURE : EXIT_SUCCESS;
+    return 0;
 }
 ```
 
-## 十二、TCP 是字节流
 
-TCP 不保留应用写入边界：
 
-```c
-send(fd, "abc", 3, 0);
-send(fd, "def", 3, 0);
+```c++
+#pragma once
+
+#include <iostream>
+#include <string>
+#include <cstring>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "log.hpp"
+#include <unistd.h>
+using namespace std;
+
+namespace server
+{
+enum {USAGE_ERR = 1, SOCKET_ERR, BIND_ERR, LISTEN_ERR};
+static const uint16_t gport = 8080;
+static const int gbacklog = 5;
+
+class TcpServer
+{
+public:
+    TcpServer(const uint16_t& port = gport)
+        : _listensock(-1), _port(port)
+    {}
+
+    void initServer()
+    {
+// 1. 创建套接字
+        _listensock = socket(AF_INET, SOCK_STREAM, 0);  // TCP是面向字节流的 SOCK_STREAM
+        if(_listensock < 0)
+        {
+            logMessage(FATAL, "create socket failed");
+            exit(SOCKET_ERR);
+        }
+        logMessage(NORMAL, "create socket success");
+
+// 2. 绑定IP和PORT
+        struct sockaddr_in local;
+        memset(&local, 0, sizeof(local));          // 置零 因为结构体对其，可能会填充的。
+        local.sin_family = AF_INET;                // AF_INET = PF_INET
+        local.sin_port = htons(_port);             // 正确：htons   主机转网络 这里是用户序列 需要主机转网络
+        local.sin_addr.s_addr = htonl(INADDR_ANY); // 绑定到任意网卡 主机转网络
+
+        if(bind(_listensock, (struct sockaddr*)&local, sizeof(local)) < 0)  // 设置近内核里面
+        {
+            logMessage(FATAL, "bind failed");
+            exit(BIND_ERR);
+        }
+        logMessage(NORMAL, "bind success");
+
+// 3.设置socket，为监听状态。 这里和udp不一样的。这里是面向连接的，必须连接的。
+        // 监听者
+        if(listen(_listensock, gbacklog) < 0)
+        {
+            logMessage(FATAL, "listen failed");
+            exit(LISTEN_ERR);
+        }
+        logMessage(NORMAL, "listen success");
+    }
+
+    void start()
+    {
+        // TODO: listen + accept
+        for(;;)
+        {
+            // 4.server获取新链接
+            // accept返回值为什么也是文件描述符
+            // sock和client进行通信的fd
+            sockaddr_in peer;
+            socklen_t len = sizeof(peer);
+            
+            // return value file discriptor
+            // 吃鱼的故事，招呼了人的小二。
+/*
+    总结一下： accept() 成功一次，就产生一个专门负责该连接的新 FD。
+    原来的监听 FD 依然屹立不倒，继续等待下一个幸运儿。
+*/
+            int sock = accept(_listensock, (struct sockaddr*)&peer, &len);
+            if(sock < 0)
+            {
+                logMessage(ERROR, "accept error, next");
+                continue;
+            }
+
+            logMessage(NORMAL,"accept a new link success");
+            cout<< "sock: " << sock <<endl;               //  print a new file discriptor
+
+            //5.用new sock,进行通信。面向字节流的。后续全部都是文件操作。
+            serverIO(sock); // callback function
+            close(sock);    // 已经使用完的sock，必须关闭，要不然会导致,文件描述符泄漏。这里没有进行并发，一次只能链接一个的。
+            // 后面高并发的
+        }
+
+    }
+
+    void serverIO(int sock)
+    {
+        char buffer[1024];
+        while(true)
+        {
+            ssize_t n = read(sock, buffer, sizeof(buffer) - 1); // 目前当做字符串 这里是读
+            if(n > 0)
+            {
+                // 目前我们把我们读到的数据当做字符串，截至目前
+                buffer[n] = 0;
+                cout<< "recv message : " << buffer <<endl;
+
+                std::string outbuffer = buffer;
+                outbuffer += "  server[echo]";
+
+                write(sock, outbuffer.c_str(), outbuffer.size()); // 这里是写回去的
+            }
+            else if(n == 0) 
+            {
+                // 客户端退出了
+                logMessage(NORMAL, "client quit, me to");
+                break;
+            }
+        }
+    }
+
+private:
+    int _listensock;   // 不是用来通信的，用来监听链接，获取新链接
+    uint16_t _port;    // 服务器指定端口号
+};
+
+}
+
 ```
 
-接收方可能：
 
-- 一次收到 `abcdef`；
-- 先收到 `ab`，再收到 `cdef`；
-- 以其他合法方式拆分。
 
-一次 `recv` 只代表“当前取到这些字节”，不代表读到一条完整业务消息。
+## 11tcp代码2.0
 
-### 12.1 常见消息边界方案
+### 客户端
 
-1. 固定长度；
-2. 分隔符，例如文本行 `\n`；
-3. 长度前缀，例如 4 字节网络序长度 + 负载；
-4. 自描述协议，例如正确解析 HTTP 首部和 `Content-Length`；
-5. 连接关闭表示消息结束，但会失去连接复用能力。
+### 服务端
 
-长度前缀协议应限制最大长度，防止恶意长度导致巨大内存分配。
+   
 
-## 十三、部分读写
+## 12tcp代码3.0
 
-阻塞套接字的 `send` 也可能只发送部分数据。正确做法是维护偏移量，循环发送剩余部分。
+**在现代 Unix/Linux 系统中，如果父进程明确设置了对 `SIGCHLD` 的处理方式为 `SIG_IGN`，那么子进程在终止时会被内核直接回收，不会变成僵尸进程，父进程也不需要调用 `wait()`。**
 
-非阻塞套接字还要处理：
 
-- `EAGAIN`/`EWOULDBLOCK`：当前暂时不能继续；
-- `EINTR`：被信号打断；
-- 连接错误；
-- 待发送缓冲区与可写事件订阅。
 
-不能在非阻塞 `send` 返回 `EAGAIN` 后直接丢弃剩余响应。
 
-## 十四、连接关闭
 
-### 14.1 `recv` 返回 `0`
+## 13tcp代码4.0
 
-TCP 中 `recv` 返回 `0` 表示对端已关闭发送方向，当前方向到达 EOF。
+**线程是共享的 文件描述符**
 
-### 14.2 `close`
 
-`close` 释放当前进程的文件描述符引用。真正的 TCP 终止行为还与其他描述符引用、未发送数据和套接字选项有关。
 
-### 14.3 `shutdown`
+## 14tcp代码5.0
 
-```c
-int shutdown(int sockfd, int how);
-```
+进程池版本
 
-`how`：
 
-- `SHUT_RD`：关闭读取方向；
-- `SHUT_WR`：关闭写方向，向对端表达本方不再发送；
-- `SHUT_RDWR`：两个方向。
 
-半关闭适合“请求已发送完，但还要继续接收响应”的协议。
 
-## 十五、并发服务器模型
 
-### 15.1 迭代服务器
+## 15会话
 
-一次只处理一个连接。简单，但一个慢客户端会阻塞后续客户端。
+**会话一个前台任务，多个后台任务**
 
-### 15.2 多进程
+![image-20260118091444482](../picture/image-20260118091444482.png)
 
-每个连接 `fork` 子进程：
+**PGID表示一个组的**
 
-- 隔离较好；
-- 创建和切换成本较高；
-- 父子进程要关闭各自不需要的描述符；
-- 父进程要回收子进程。
+![image-20260118091642519](../picture/image-20260118091642519.png)
 
-### 15.3 每连接一线程
+![image-20260118092008800](../picture/image-20260118092008800.png)
 
-实现容易，但连接很多时线程数量、栈内存和调度开销明显。
 
-### 15.4 线程池
 
-固定工作线程消费任务，避免频繁创建线程。仍要处理阻塞 I/O 导致工作线程被长期占用的问题。
+**精灵进程的诞生**
 
-### 15.5 I/O 多路复用
+**守护进程的诞生**
 
-`select`、`poll`、`epoll` 让少量线程监控大量描述符。事件循环负责连接状态与非阻塞 I/O，耗时业务可再交给工作线程池。
+**守护进程不能是“进程组组长”，是为了确保它永远无法重新获得控制终端。**
 
-## 十六、常用套接字选项
+**只要一个进程是“进程组组长”，它就有资格重新绑定控制终端；**
+ **而守护进程的设计目标是**：**永远不再和任何终端产生关系**。
 
-### 16.1 `SO_REUSEADDR`
 
-```c
-int value = 1;
-setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &value, sizeof(value));
-```
 
-常用于服务端重启和地址绑定语义。它不等于“绕过一切端口占用”，也不应被描述为允许任意多个完全相同监听套接字。
+##  16udp总结
 
-### 16.2 `SO_REUSEPORT`
 
-Linux 等系统支持多个套接字绑定相同地址和端口，并由内核分配连接或数据报。它与 `SO_REUSEADDR` 目的不同，需要结合权限和负载均衡设计。
 
-### 16.3 `SO_KEEPALIVE`
+**inet_ntoa**
 
-启用 TCP keepalive 探测长期空闲连接。默认参数往往很保守，应用还应考虑协议级心跳和业务超时。
+| **缩写** | **全称**     | **含义**                                                     |
+| -------- | ------------ | ------------------------------------------------------------ |
+| **inet** | **Internet** | 代表互联网协议（IP）相关操作                                 |
+| **n**    | **Network**  | 代表 **网络字节序**（通常是大端序 Big-endian）               |
+| **to**   | **to**       | 转换方向：到...                                              |
+| **a**    | **ASCII**    | 代表 **字符串**（即我们常见的点分十进制形式，如 `"192.168.1.1"`） |
 
-### 16.4 `TCP_NODELAY`
 
-禁用 Nagle 算法，可能降低小消息延迟，也可能增加小包数量。应通过业务特征和测试决定，而不是所有连接都机械开启。
 
-### 16.5 收发超时
+**ntohs**
 
-`SO_RCVTIMEO` 和 `SO_SNDTIMEO` 可影响阻塞调用，但复杂服务器通常使用非阻塞 I/O 与统一定时器管理超时。
+| **缩写** | **全称**    | **含义**                                         |
+| -------- | ----------- | ------------------------------------------------ |
+| **n**    | **network** | 网络字节序（Network byte order）                 |
+| **to**   | **to**      | 转换到                                           |
+| **h**    | **host**    | 主机字节序（Host byte order）                    |
+| **s**    | **short**   | 16位短整型（unsigned short，通常用于**端口号**） |
 
-## 十七、排查命令
 
-监听端口：
 
-```bash
-ss -lntp
-ss -lnup
-```
+## 17setsockopt
 
-连接状态：
 
-```bash
-ss -ntp 'sport = :9090 or dport = :9090'
-```
 
-查看进程描述符：
+int setsockopt(
+    int sockfd,
+    int level,
+    int optname,
+    const void *optval,
+    socklen_t optlen
+);
 
-```bash
-ls -l /proc/PID/fd
-lsof -nP -p PID
-```
 
-抓包：
 
-```bash
-sudo tcpdump -ni any 'tcp port 9090'
-sudo tcpdump -ni any 'udp port 9090'
-```
+## 18总结
 
-## 十八、常见错误
+**1.ip主机的唯一性，port进程的唯一性。网络通信实际上就是进程间通信的。**
 
-1. `server.h` 声明 `int initListenFd();`，定义却带参数；C 中空形参列表表示“参数未指定”，应写 `int initListenFd(unsigned short port);`；
-2. 在 `bind`、`listen` 失败后仍继续调用 `accept`；
-3. 把监听描述符当作已连接描述符收发数据；
-4. 忘记把端口转换为网络字节序；
-5. `accept` 前没有初始化 `socklen_t`；
-6. 认为一次 `recv` 能读完请求；
-7. 忽略 `send` 的部分写；
-8. 把返回 `-1` 直接转换为无符号类型，导致出现巨大数值；
-9. 对 `EAGAIN` 直接关闭连接；
-10. 忘记关闭父进程或子进程中多余的连接描述符；
-11. 直接信任客户端提供的长度、路径和文本；
-12. 只依赖 IP 地址做身份认证。
+**2.tcp和udp，一个可靠一个不可靠。相对而言的。可靠维护麻烦，不可靠简单方便的。**
 
-## 十九、安全边界
+**3.网络字节序都是大端的， htons htonl, ntohs ntohl. 字节序只需要关系 ip + port就行了的**
 
-暴露到网络的程序必须假设输入不可信：
+**4.struct add_in.需要填充的三个数据段。  通信的协议是什么？ ip+port.**
 
-- 限制消息长度和连接数；
-- 设置空闲、读取、写入和业务超时；
-- 防止路径穿越、整数溢出和缓冲区越界；
-- 正确处理慢客户端与背压；
-- 使用 TLS 保护敏感数据；
-- 最小权限运行；
-- 设置文件描述符和内存上限；
-- 记录必要日志，但避免泄露密钥和用户隐私。
 
-## 二十、总结
 
-1. IP 地址定位网络目标，端口号区分通信端点，五元组区分网络流。
-2. UDP 保留数据报边界，但应用要自行处理丢失、重复、乱序与超时。
-3. TCP 服务端基本流程是 `socket -> bind -> listen -> accept -> recv/send`。
-4. `accept` 返回新连接描述符，监听描述符继续接收新连接。
-5. TCP 是字节流，一次 `recv` 不等于一条完整消息。
-6. 任何网络程序都必须正确处理部分读写、`EINTR`、`EAGAIN`、EOF 和资源清理。
-7. 高并发场景通常使用非阻塞 I/O、I/O 多路复用、连接状态机与线程池协作。
+## **线程池结束了回来补充 谢谢。**
+
+**47  47**
+
+**![image-20260322163400706](../picture/image-20260322163400706.png)**
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
