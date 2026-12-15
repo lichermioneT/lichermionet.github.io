@@ -1799,40 +1799,61 @@ int main()
 ```c++
 #include <unistd.h>
 #include <sys/wait.h>
-#include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int main()
 {
-  int value = 22;
+    int value = 22;
 
-  int id = fork();
-  assert(id >= 0);
+    pid_t id = fork();
 
-  if(id == 0)
-  {
-    value = 44;
-    printf("子进程 value :%d, &value: %p, ppid:%d, pid:%d\n", value, &value, getppid(), getpid());
-    _exit(1);
-  }
-  else if(id > 0)
-  {
-    printf("父进程 value :%d, &value: %p, ppid:%d, pid:%d\n", value, &value, getppid(), getpid());
-    sleep(1);
-  }
+    if (id < 0)
+    {
+        perror("fork");
+        return EXIT_FAILURE;
+    }
+    else if (id == 0)
+    {
+        // 子进程
+        value = 44;
 
-  int status = 0;
-  int ret = waitpid(id, &status, 0);
-  if(ret > 0)
-  {
-    if(WIFEXITED(status))
-      printf("退出码%d\n", WEXITSTATUS(status));
-    
-    if(WIFSIGNALED(status))
-      printf("退出信号%d\n", WTERMSIG(status));
-  }
+        printf("子进程 value: %d, &value: %p, ppid: %d, pid: %d\n",
+               value, (void*)&value, getppid(), getpid());
 
-  return  0;
+        fflush(stdout);
+        _exit(1);
+    }
+    else
+    {
+        // 父进程
+        printf("父进程 value: %d, &value: %p, ppid: %d, pid: %d\n",
+               value, (void*)&value, getppid(), getpid());
+
+        // 等待并回收子进程
+        int status = 0;
+        pid_t ret = waitpid(id, &status, 0);
+
+        if (ret > 0)
+        {
+            if (WIFEXITED(status))
+            {
+                printf("正常退出，退出码: %d\n",
+                       WEXITSTATUS(status));
+            }
+            else if (WIFSIGNALED(status))
+            {
+                printf("异常终止，终止信号: %d\n",
+                       WTERMSIG(status));
+            }
+        }
+        else
+        {
+            perror("waitpid");
+        }
+    }
+
+    return 0;
 }
 ```
 
@@ -1884,6 +1905,166 @@ int main()
     }
 
     return 0;
+}
+```
+
+## 1函数接口
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  pid_t id = fork();
+  assert(id >= 0);
+
+  int value = 11;
+
+  if(id == 0)
+  {
+    value = 22;
+    printf("我是子进程，&value: %p value:%d  ppid:%d, pid:%d \n", &value, value, getppid(), getpid());
+
+    struct timespec req;
+    struct timespec rem;
+    req.tv_sec = 100;
+    req.tv_nsec = 9999;
+
+    nanosleep(&req, &rem);
+
+    exit(22);
+  }
+  else
+  {
+
+    int status = 0;
+
+    while(1)
+    {
+      printf("我是父进程，&value: %p value:%d  ppid:%d, pid:%d \n", &value, value, getppid(), getpid());
+      int ret = waitpid(id, &status, WNOHANG);
+      if(ret == 0)
+      {
+        printf("本次循环没有等到子进程\n");
+      }
+      else if(ret > 0)
+      {
+        if(WIFEXITED(status))
+          printf("退出信息%d\n", WEXITSTATUS(status));
+
+        if(WIFSIGNALED(status))
+          printf("退出信号 %d\n", WTERMSIG(status));
+
+        return 0;
+      }
+
+      sleep(1);
+    }
+  }
+
+  return  0;
+}
+```
+
+## 2进程退出
+
+```c++
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  printf("hello lic");
+  sleep(5);
+  exit(22); // 刷新缓冲区
+  _exit(2); // 不刷新缓冲区
+
+  return 0;
+}
+```
+
+## 3 环境变量
+
+````c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  printf("%s\n", getenv("HOME"));
+  printf("%s\n", getenv("PATH"));
+  printf("%s\n", getenv("USER"));
+  printf("%s\n", getenv("LD_LIBRARY_PATH"));
+
+  setenv("NAME", "LIC", 0);
+  printf("%s\n", getenv("NAME"));
+
+  char ev[] = "AGE=222";
+  putenv(ev);
+  printf("%s\n", getenv("AGE"));
+
+  unsetenv("AGE");
+
+  char* ptr = getenv("AGE");
+  if(ptr != NULL)
+  {
+    printf("AGE:%s\n", ptr);
+  }
+  else
+  {
+    printf("没有找到环境变量AGE\n");
+  }
+
+  return 0;
+}
+````
+
+## 4环境变量的表
+
+```c++
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+extern char** environ;
+
+int main(int argc, char* argv[], char* envp[])
+{
+  for(size_t i = 0; envp[i]; ++i)
+  {
+    printf("%s\n", envp[i]);
+  }
+
+  printf("-----------------------------------\n");
+  printf("-----------------------------------\n");
+  printf("-----------------------------------\n");
+
+  for(size_t i = 0; environ[i]; ++i)
+  {
+    printf("%s\n", environ[i]);
+  }
+
+  return 0;
 }
 ```
 
