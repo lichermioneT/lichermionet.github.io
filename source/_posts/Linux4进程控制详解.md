@@ -1972,17 +1972,318 @@ while(1)
 
 
 
+# 总结
+
+## 1.回收进程
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  pid_t id = fork();
+  assert(id >= 0);
+
+  int value = 11;
+
+  if(id == 0)
+  {
+    value = 22;
+    printf("我是子进程，&value: %p value:%d  ppid:%d, pid:%d \n", &value, value, getppid(), getpid());
+
+    struct timespec req;
+    struct timespec rem;
+    req.tv_sec = 5;
+    req.tv_nsec = 9999;
+
+    nanosleep(&req, &rem);
+
+    exit(22);
+  }
+  else
+  {
+
+    int status = 0;
+
+    while(1)
+    {
+      printf("我是父进程，&value: %p value:%d  ppid:%d, pid:%d \n", &value, value, getppid(), getpid());
+      int ret = waitpid(id, &status, WNOHANG);
+      if(ret == 0)
+      {
+        printf("本次循环没有等到子进程\n");
+      }
+      else if(ret > 0)
+      {
+        if(status & (0x7f))
+        {
+          printf("终止信号 %d\n", status & (0x7f));
+        }
+
+
+        if((status >> 8) & (0xff))
+        {
+          printf("退出码 %d\n", (status >> 8 ) & (0xff));
+        }
+
+
+        return 0;
+      }
+
+      sleep(1);
+    }
+  }
+
+  return 0;
+}
+```
+
+![image-20261215203037835](../picture/image-20261215203037835.png)
 
 
 
+## 2execl
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  // 需要自己指定路径+如何使用+NULL结尾
+  execl("/usr/bin/ls", "ls", "-a", "-l", "-h", NULL);
+
+  return 0;
+}
+```
+
+## 3execlp
+
+```c++
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  // 不需要自己指定路径+如何使用+NULL结尾
+  // execlp("top", "top", NULL);
+  execlp("ls", "ls", "-a", "-l", NULL);
+
+  return 0;
+}
+```
+
+## 4execv
+
+```c++
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+int main()
+{
+  char*  arg[] = {"ls", "-a", "-l", "-h", NULL};
+
+  execv("/usr/bin/ls",arg);
+
+  return 0;
+}
+```
+
+## 5execvp
+
+```c++
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>0
+
+int main()
+{
+  char*  arg[] = {"ls", "-a", "-l", "-h", NULL};
+
+  execvp("ls",arg);
+
+
+  return 0;
+}
+```
 
 
 
+## 6execle
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+extern char** environ;
+
+int main()
+{
+
+  char* env = "NAME=LIC-----------------------------------------------------------";
+  putenv(env);
+  execle("/usr/bin/env", "env", NULL, environ);
+
+
+  return 0;
+}
+```
 
 
 
+## 7 execve
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+
+extern char** environ;
+
+int main()
+{
+
+  char* env = "NAME=LIC-----------------------------------------------------------";
+  putenv(env);
+
+  char* methon[] = {"env", NULL};
+
+  execve("/usr/bin/env", methon, environ);
 
 
+  return 0;
+}
+```
+
+![image-20261215205200913](../picture/image-20261215205200913.png)
+
+
+
+## 8自定义shell
+
+```c++
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <assert.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <sys/types.h>
+#include <string.h>
+
+
+#define NUM 1024
+#define OPT_NUM 64
+
+char linecommand[NUM];
+char* myargv[OPT_NUM];
+
+int lastCode = 0;
+int lastSig = 0;
+
+int main()
+{
+  while(1)
+  {
+      printf("用户名@主机：");
+      fflush(stdout);
+      
+      char* s = fgets(linecommand, sizeof(linecommand) - 1, stdin);
+      assert(s);
+      
+      linecommand[strlen(linecommand) - 1] = 0;
+      
+      myargv[0] = strtok(linecommand, " ");
+
+      int i = 1;
+      while(myargv[i++] = strtok(NULL, " "))
+      {
+
+      }
+	
+      // 内建指令
+      if(myargv[0] != NULL && myargv[1] != NULL && strcmp(myargv[0], "echo") == 0)
+      {
+      if(strcmp(myargv[1], "$?") == 0)
+      {
+        printf("%d, %d\n", lastCode, lastSig);
+      }
+      else 
+      {
+        printf("%s\n", myargv[1]);
+      }
+  
+      continue;
+      }
+    
+       // 内建指令
+      if(myargv[0] && myargv[1] && strcmp(myargv[0], "cd") == 0)
+      {
+        chdir(myargv[1]);
+      }
+
+  
+    /*
+     *for(int i = 0; myargv[i]; i++)
+     *{
+     *  printf("%d : %s \n", i, myargv[i]); 
+     *}
+     */
+    
+    // 执行指令了  ，这就是为什么我们的shell永远不会崩塌的原因，执行的指令一般都是子进程。除了内建
+    pid_t id = fork();
+    assert(id != -1);
+
+    if(id == 0)
+    {
+      execvp(myargv[0], myargv);
+      exit(1);
+    }
+  
+        int status = 0;
+        pid_t ret = waitpid(id, &status, 0);
+        assert(ret > 0);
+        (void)ret;
+        lastCode =  WIFSIGNALED(status);
+        lastSig =  WTERMSIG(status);
+    }
+
+  }
+```
 
 
 
