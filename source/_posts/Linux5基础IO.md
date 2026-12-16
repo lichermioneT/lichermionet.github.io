@@ -2924,11 +2924,13 @@ int main()
 ## 打开和关闭
 
 ```c++
+#define _CRT_SECURE_NO_WARNINGS
+
 #include <stdio.h>
 
 int main()
 {
-    FILE *fp = fopen("test.txt", "w");
+    FILE* fp = fopen("test.txt", "r");
 
     if (fp == NULL)
     {
@@ -2946,15 +2948,102 @@ int main()
 }
 ```
 
+![image-20261216150828004](../picture/image-20261216150828004.png)
 
 
 
 
 
+## 读取标准输入输出
+
+```c++
+#include <stdio.h>
+
+int main()
+{
+    int ch = 0;
+    while ((ch = fgetc(stdin)) != EOF)
+    {
+        fputc(ch, stdout);
+    }
+
+    return 0;
+}
+```
+
+## 读取文件的
+
+```c++
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdio.h>
+#include <string.h>
+
+int main()
+{
+    FILE* fp = fopen("log.txt", "w+");
+    char buf[] = "lichermionex";
+
+    fwrite(buf, sizeof(char), sizeof(buf), fp);
+    rewind(fp); // 回到起始位置
+
+    int ch = 0;
+    while ((ch = fgetc(fp)) != EOF)
+    {
+        fputc(ch, stdout);
+    }
+
+    fclose(fp);
+
+    return 0;
+}
+```
+
+```c
+#include <stdio.h>
+#include <string.h>
+
+int main()
+{
+    FILE* fp = fopen("log.txt", "w+");
+    char buf[] = "lichermionex";
+
+    fwrite(buf, sizeof(char), sizeof(buf), fp);
+  
+    rewind(fp); // 回到起始位置
+
+    char buf2[1024] = { 0 };
+    while (fgets(buf2, sizeof(buf2), fp) != NULL)
+    {
+        fputs(buf2, stdout);
+    }
+
+    return 0;
+}
+```
 
 
 
+```c++
+#include <stdio.h>
+#include <string.h>
 
+int main()
+{
+    FILE* fp = fopen("log.txt", "w+");
+    fprintf(fp, "%s %d\n", "linux", 22);
+    rewind(fp);
+
+    char buf[64] = { 0 };
+    int value = 0;
+
+    fscanf(fp, "%s  %d\n", buf, &value);
+
+    printf("%s\n", buf);
+    printf("%d\n", value);
+
+    return 0;
+}
+```
 
 
 
