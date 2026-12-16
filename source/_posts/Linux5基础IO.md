@@ -17,7 +17,7 @@ order: 6
 permalink: "2026/07/29/Linux基础IO/"
 ---
 
-
+![image-20261216140944292](../picture/image-20261216140944292.png)
 
 # BIT.5_基础IO.pdf
 
@@ -519,6 +519,8 @@ int main()
 
 ## 分配规则
 
+![image-20261216141625218](../picture/image-20261216141625218.png)
+
 ![image-20260425084720821](../picture/image-20260425084720821.png)
 
 **struct files_struct**
@@ -575,6 +577,8 @@ int main()
 
 
 ## 重定向
+
+![image-20261216141706205](../picture/image-20261216141706205.png)
 
 ![image-20260425090448302](../picture/image-20260425090448302.png)
 
@@ -1213,6 +1217,8 @@ int main()
 
 **多态**
 
+![image-20261216141744812](../picture/image-20261216141744812.png)
+
 ![image-20251120093846741](../picture/image-20251120093846741.png)
 
 ![image-20260425100309735](../picture/image-20260425100309735.png)
@@ -1240,6 +1246,8 @@ int main()
 
 
 ## 3缓冲区
+
+![image-20261216141728061](../picture/image-20261216141728061.png)
 
 ### 初始缓冲区
 
@@ -1700,6 +1708,8 @@ int main()
 
 ## 4文件系统
 
+![image-20261216141803740](../picture/image-20261216141803740.png)
+
 **磁盘上静静躺着文件的管理**
 
 ![image-20251121103037479](../picture/image-20251121103037479.png)
@@ -1980,6 +1990,8 @@ struct inode
 
 ### 软硬链接
 
+![image-20261216141827368](../picture/image-20261216141827368.png)
+
 ![image-20260427100451473](../picture/image-20260427100451473.png)
 
 **ln -s  旧文件的名，软链接名。 快捷方式而已的。**
@@ -2045,6 +2057,8 @@ struct inode
 
 
 ## 5动静态库
+
+![image-20261216141848025](../picture/image-20261216141848025.png)
 
 **软硬链接信息。硬链接就是增加一个文件的计算器。 硬链接就像指针一样的。**
 
@@ -2904,6 +2918,33 @@ int main()
 ```
 
 
+
+# 总结
+
+## 打开和关闭
+
+```c++
+#include <stdio.h>
+
+int main()
+{
+    FILE *fp = fopen("test.txt", "w");
+
+    if (fp == NULL)
+    {
+        perror("fopen");
+        return 1;
+    }
+
+    if (fclose(fp) == EOF)
+    {
+        perror("fclose");
+        return 1;
+    }
+
+    return 0;
+}
+```
 
 
 
