@@ -3010,7 +3010,7 @@ int main()
     }
 
     char buf[1024] = { 0 };
-    if (fgets(buf, sizeof(buf), fp) != buf )  // 读到缓冲区里面，会添加\0,成功返回缓冲区地址，失败返回NULL;
+    if (fgets(buf, sizeof(buf), fp) != NULL )  // 读到缓冲区里面，会添加\0,成功返回缓冲区地址，失败返回NULL;
     {
         perror("fgets");
         return -1;
@@ -3027,16 +3027,38 @@ int main()
 ## 格式化读写
 
 ```c
-// 格式化写入
-fprintf(fp, "%s %d\n", "Linux", 100);
+#define _CRT_SECURE_NO_WARNINGS
 
-// 格式化读取
-char name[32];
-int value;
+#include <stdio.h>
 
-if (fscanf(fp, "%31s %d", name, &value) == 2)
+int main()
 {
-    printf("%s %d\n", name, value);
+    FILE* fp = fopen("log.txt", "w+");
+    if (fp == NULL)
+    {
+        perror("fopen");
+        return -1;
+    }
+
+    // 格式化写入
+    fprintf(fp, "%s %d", "Linux", 100);
+
+    // 格式化读取
+    char name[32];
+    int value;
+
+    //rewind(fp);
+    fseek(fp, 0, SEEK_SET);
+
+    if (fscanf(fp, "%31s %d", name, &value) == 2)
+    {
+        printf("%s %d\n", name, value);
+    }
+
+
+    fclose(fp);
+
+    return 0;
 }
 ```
 
@@ -3045,21 +3067,37 @@ if (fscanf(fp, "%31s %d", name, &value) == 2)
 ## 数据读写
 
 ````c
-size_t fread(void *ptr, size_t size,
-             size_t nmemb, FILE *stream);
 
-size_t fwrite(const void *ptr, size_t size,
-              size_t nmemb, FILE *stream);
 
-int arr[] = {10, 20, 30, 40};
+#include <stdio.h>
 
-// 写入数组
-size_t ret = fwrite(arr, sizeof(int), 4, fp);
+int main()
+{
+    FILE* fp = fopen("log.txt", "w+");
+    if (fp == NULL)
+    {
+        perror("fopen");
+        return -1;
+    }
 
-int arr[4] = {0};
+    int arr1[] = { 1,2,3,4,5,6,7,8,9,10 };
+    fwrite(arr1, sizeof(arr1[0]), sizeof(arr1) / sizeof(arr1[0]), fp);
 
-// 读取数组
-size_t ret = fread(arr, sizeof(int), 4, fp);
+    //rewind(fp);
+    fseek(fp, 0, SEEK_SET);
+
+    int arr2[sizeof(arr1) / sizeof(arr1[0])] = { 0 };
+    fread(arr2, sizeof(arr2[0]), sizeof(arr2) / sizeof(arr2[0]), fp);
+
+    for (int i = 0; i < sizeof(arr2) / sizeof(arr2[0]); ++i)
+    {
+        printf("%d ", arr2[i]);
+    }
+
+    fclose(fp);
+
+    return 0;
+}
 ````
 
 
@@ -3067,8 +3105,6 @@ size_t ret = fread(arr, sizeof(int), 4, fp);
 ## 文件位置
 
 ```c++
-#define _CRT_SECURE_NO_WARNINGS
-
 #include <stdio.h>
 
 int main()
@@ -3079,9 +3115,12 @@ int main()
         perror("fopen");
         return -1;
     }
-    
+
     // 移动到文件开头
     fseek(fp, 0, SEEK_SET);
+
+    // 移动到文件开头前面一个位置
+    fseek(fp, 1, SEEK_SET);
 
     // 向后移动10个字节
     fseek(fp, 10, SEEK_CUR);
@@ -3092,11 +3131,24 @@ int main()
     // 移动到文件末尾
     fseek(fp, 0, SEEK_END);
 
-    // 获取当前位置
-    long pos = ftell(fp);
+    // 移动到文件末尾前面一个位置
+    fseek(fp, -1, SEEK_END);
 
     // 回到文件开头，同时清除错误标志
     rewind(fp);
+    
+    fseek(fp, 1, SEEK_SET);
+
+    printf("%d\n", ftell(fp));  // 1
+
+    fseek(fp, 2, SEEK_SET);
+    printf("%d\n", ftell(fp));  // 2
+
+    fseek(fp, 3, SEEK_SET);
+    printf("%d\n", ftell(fp));  // 3
+
+    fseek(fp, 0, SEEK_END);     // 文大小
+    printf("%d\n", ftell(fp));
 
     if (fseek(fp, 0, SEEK_END) == 0)
     {
@@ -3143,20 +3195,36 @@ int main()
 ## 文件检查
 
 ```c
-int ch;
+#include <stdio.h>
 
-while ((ch = fgetc(fp)) != EOF)
+int main()
 {
-    putchar(ch);
-}
+    FILE* fp = fopen("log.txt", "w+");
+    if (fp == NULL)
+    {
+        perror("fopen");
+        return -1;
+    }
 
-if (feof(fp))
-{
-    printf("文件读取结束\n");
-}
-else if (ferror(fp))
-{
-    printf("文件读取失败\n");
+    int ch = 0;
+
+    while ((ch = fgetc(fp)) != EOF)
+    {
+        putchar(ch);
+    }
+
+    if (feof(fp))
+    {
+        printf("文件读取结束\n");
+    }
+    else if (ferror(fp))
+    {
+        printf("文件读取失败\n");
+    }
+
+    fclose(fp);
+
+    return 0;
 }
 ```
 
