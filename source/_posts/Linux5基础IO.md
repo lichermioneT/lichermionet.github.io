@@ -51,16 +51,13 @@ permalink: "2026/07/29/Linux基础IO/"
 
 **1.c语言，c++，java, python, php, go , shell? 操作接口都不一样的。**
 
- 	**文件在哪里呢--->>磁盘--》硬件---》os---》所有人想访问磁盘，都不能绕过os--->>使用os提供的接口-->>可以，操作系统只有一个**
- 	**---》上层语言无论如何变化**
+​	**文件在哪里呢--->>磁盘--》硬件---》os---》所有人想访问磁盘，都不能绕过os--->>使用os提供的接口-->>可以，操作系统只有一个---》上层语言无论如何变化**
 
 ​	**a库函数必须 调用 系统调用接口**
 
 ​	**b库函数可以千变万化，但是底层不变--- 如何降低学习成本呢?         学习不变的**
 
 ![image-20260424100404488](../picture/image-20260424100404488.png)
-
-
 
 **2操作C语言**
 
@@ -77,19 +74,19 @@ int main()
   FILE* fp = fopen(FILE_NAME, "w");    
   if(NULL == fp)    
   {    
-    perror("fopen");    
-    return 1;    
+        perror("fopen");    
+        return 1;    
   }    
     
   int cnt = 5;    
   while(cnt)    
   {    
-    fprintf(fp, "%s:%d\n", "hello bit", cnt--);                                                                                                                              
+     fprintf(fp, "%s:%d\n", "hello bit", cnt--);                                                                                       
   }    
     
-  fclose(fp);    
+  	fclose(fp);    
     
-  return 0;    
+  	return 0;    
 }  
 ```
 
@@ -210,18 +207,18 @@ int main()
     
 void show(int flags)    
 {    
-  if(flags & ONE )   printf("one \n");    
-  if(flags & TWO )   printf("two  \n");    
-  if(flags & THREE ) printf("three  \n");    
-  if(flags & FOUR )  printf("four  \n");    
+      if(flags & ONE )   printf("one \n");    
+      if(flags & TWO )   printf("two  \n");    
+      if(flags & THREE ) printf("three  \n");    
+      if(flags & FOUR )  printf("four  \n");    
 }    
     
 int main()    
 {    
- show(ONE);    
- show(TWO);    
- show(ONE | TWO);    
-return 0;
+     show(ONE);    
+     show(TWO);    
+     show(ONE | TWO);    
+     return 0;
 }    
 
 ```
@@ -317,24 +314,23 @@ O_CLOEXEC    exec 时自动关闭 fd（安全）
     
 int main()    
 {    
-      
   umask(0);    
     
   int fd = open(FILE_NAME, O_RDONLY);    
   if(fd < 0)    
   {    
-    perror("open");    
-    return 1;    
+        perror("open");    
+        return 1;    
   }    
     
-  char buffer[1024];    
-  ssize_t num = read(fd, buffer, sizeof(buffer) - 1);  //
-  if(num > 0) buffer[num] = 0;    
-  printf("%s \n", buffer);    
-    
-    
-  close(fd);    
- return 0
+      char buffer[1024];    
+      ssize_t num = read(fd, buffer, sizeof(buffer) - 1);  //
+      if(num > 0) buffer[num] = 0;    
+      printf("%s \n", buffer);    
+
+
+      close(fd);    
+      return 0
 }
 ```
 
