@@ -19,7 +19,7 @@ permalink: "2026/07/29/Linux基础IO/"
 
 ![image-20261216140944292](../picture/image-20261216140944292.png)
 
-# BIT.5_基础IO.pdf
+
 
 ## 1重新谈论文件
 
