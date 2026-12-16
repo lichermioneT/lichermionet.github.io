@@ -2924,27 +2924,24 @@ int main()
 ## 打开和关闭
 
 ```c++
-#define _CRT_SECURE_NO_WARNINGS
-
 #include <stdio.h>
 
 int main()
 {
-    FILE* fp = fopen("test.txt", "r");
+	FILE* fp = fopen("log.txt", "a+"); // 返回值是指针，注意是就是NULL
+	if (fp == NULL)
+	{
+		perror("fopen");
+		return -1;
+	}
 
-    if (fp == NULL)
-    {
-        perror("fopen");
-        return 1;
-    }
+	if (fclose(fp) == EOF)  // 成功返回0，失败返回EOF
+	{
+		perror("close");
+		return -1;
+	}
 
-    if (fclose(fp) == EOF)
-    {
-        perror("fclose");
-        return 1;
-    }
-
-    return 0;
+	return 0;
 }
 ```
 
@@ -2954,7 +2951,7 @@ int main()
 
 
 
-## 读取标准输入输出
+## 读取标准输入输出fgetc
 
 ```c++
 #include <stdio.h>
@@ -2962,34 +2959,155 @@ int main()
 int main()
 {
     int ch = 0;
-    while ((ch = fgetc(stdin)) != EOF)
+    while ((ch = fgetc(stdin)) != EOF) // 成功返int,失败返回EOF
     {
-        fputc(ch, stdout);
+        fputc(ch, stdout); // // 成功返int,失败返回EOF
     }
 
     return 0;
 }
 ```
 
-## 读取文件的
+## 读取文件的fgetc
 
 ```c++
-#define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
-#include <string.h>
 
 int main()
 {
-    FILE* fp = fopen("log.txt", "w+");
-    char buf[] = "lichermionex";
+	FILE* fp = fopen("log.txt", "a+"); // 返回值是指针，注意是就是NULL
+	if (fp == NULL)
+	{
+		perror("fopen");
+		return -1;
+	}
 
-    fwrite(buf, sizeof(char), sizeof(buf), fp);
-    rewind(fp); // 回到起始位置
+	int ch = 0;
 
-    int ch = 0;
-    while ((ch = fgetc(fp)) != EOF)
+	while ((ch = fgetc(fp)) != EOF)  // 返回值是int,成功返回int,失败和文件末尾 EOF
+	{
+		fputc(ch, stdout);  // 成功返回写入的字符，失败返回EOF
+	}
+
+	if (fclose(fp) == EOF)  // 成功返回0，失败返回EOF
+	{
+		perror("close");
+		return -1;
+	}
+
+	return 0;
+}
+```
+
+## fgets
+
+```c++
+#include <stdio.h>
+
+int main()
+{
+    FILE* fp = fopen("log.txt", "a+");
+    if (fp == NULL)
     {
-        fputc(ch, stdout);
+        perror("fopen");
+        return -1;
+    }
+
+    char buf[1024] = { 0 };
+    if (fgets(buf, sizeof(buf), fp) != buf )  // 读到缓冲区里面，会添加\0,成功返回缓冲区地址，失败返回NULL;
+    {
+        perror("fgets");
+        return -1;
+    }
+
+    fputs(buf, stdout); // 成功返回非负整数 失败返回EOF
+
+    fclose(fp);
+
+    return 0;
+}
+```
+
+## 格式化读写
+
+```c
+// 格式化写入
+fprintf(fp, "%s %d\n", "Linux", 100);
+
+// 格式化读取
+char name[32];
+int value;
+
+if (fscanf(fp, "%31s %d", name, &value) == 2)
+{
+    printf("%s %d\n", name, value);
+}
+```
+
+
+
+## 数据读写
+
+````c
+size_t fread(void *ptr, size_t size,
+             size_t nmemb, FILE *stream);
+
+size_t fwrite(const void *ptr, size_t size,
+              size_t nmemb, FILE *stream);
+
+int arr[] = {10, 20, 30, 40};
+
+// 写入数组
+size_t ret = fwrite(arr, sizeof(int), 4, fp);
+
+int arr[4] = {0};
+
+// 读取数组
+size_t ret = fread(arr, sizeof(int), 4, fp);
+````
+
+
+
+## 文件位置
+
+```c++
+#define _CRT_SECURE_NO_WARNINGS
+
+#include <stdio.h>
+
+int main()
+{
+    FILE* fp = fopen("log.txt", "a+");
+    if (fp == NULL)
+    {
+        perror("fopen");
+        return -1;
+    }
+    
+    // 移动到文件开头
+    fseek(fp, 0, SEEK_SET);
+
+    // 向后移动10个字节
+    fseek(fp, 10, SEEK_CUR);
+
+    // 向前移动5个字节
+    fseek(fp, -5, SEEK_CUR);
+
+    // 移动到文件末尾
+    fseek(fp, 0, SEEK_END);
+
+    // 获取当前位置
+    long pos = ftell(fp);
+
+    // 回到文件开头，同时清除错误标志
+    rewind(fp);
+
+    if (fseek(fp, 0, SEEK_END) == 0)
+    {
+        long size = ftell(fp);
+        printf("文件大小: %ld\n", size);
+
+        rewind(fp);
     }
 
     fclose(fp);
@@ -2998,54 +3116,51 @@ int main()
 }
 ```
 
+
+
+## 缓冲区和文件描述符
+
 ```c
 #include <stdio.h>
-#include <string.h>
+#include <unistd.h>
 
 int main()
 {
-    FILE* fp = fopen("log.txt", "w+");
-    char buf[] = "lichermionex";
+  printf("hello linux");
+  printf("hello linux");
+  printf("hello linux");
+  printf("hello linux");
+  printf("hello linux");
+  printf("hello linux");
+  fflush(stdout);
+  sleep(5);
 
-    fwrite(buf, sizeof(char), sizeof(buf), fp);
-  
-    rewind(fp); // 回到起始位置
+  printf("-------------------\n");
+  printf("%d\n", fileno(stdin));
+  printf("%d\n", fileno(stdout));
+  printf("%d\n", fileno(stderr));
 
-    char buf2[1024] = { 0 };
-    while (fgets(buf2, sizeof(buf2), fp) != NULL)
-    {
-        fputs(buf2, stdout);
-    }
-
-    return 0;
+  return 0;
 }
 ```
 
+## 文件检查
 
+```c
+int ch;
 
-```c++
-#include <stdio.h>
-#include <string.h>
-
-int main()
+while ((ch = fgetc(fp)) != EOF)
 {
-    FILE* fp = fopen("log.txt", "w+");
-    fprintf(fp, "%s %d\n", "linux", 22);
-    rewind(fp);
+    putchar(ch);
+}
 
-    char buf[64] = { 0 };
-    int value = 0;
-
-    fscanf(fp, "%s  %d\n", buf, &value);
-
-    printf("%s\n", buf);
-    printf("%d\n", value);
-
-    return 0;
+if (feof(fp))
+{
+    printf("文件读取结束\n");
+}
+else if (ferror(fp))
+{
+    printf("文件读取失败\n");
 }
 ```
-
-
-
-
 
