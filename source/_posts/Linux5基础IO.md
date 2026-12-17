@@ -3228,3 +3228,128 @@ int main()
 }
 ```
 
+```c
+#include <stdio.h>
+#include <unistd.h>
+
+int main()
+{
+      FILE* fp = fopen("log.txt", "a+");
+      if(fp == NULL)
+      {
+        perror("fopen");
+        return -1;
+      }
+
+      int ch = 0;
+      while((ch = fgetc(fp)) != EOF)
+      {
+        fputc(ch, stdout);
+      }
+      printf("\n");
+
+      printf("清理之前 %d\n", feof(fp));
+
+      clearerr(fp);
+
+      printf("清理之后 %d\n", feof(fp));
+      fclose(fp);
+
+  return 0;
+}
+```
+
+**注意：** `clearerr` 只是清除状态标志，不会移动文件指针，也不会修复实际的读写错误。如果再次读取且仍然处于文件末尾，EOF 标志会再次被设置。
+
+## setvbuf
+
+![image-20261217111654535](../picture/image-20261217111654535.png)
+
+```c
+#include <stdio.h>
+
+int setvbuf(FILE* stream, char* buf, int mode, size_t size);
+```
+
+![image-20261217112136055](../picture/image-20261217112136055.png)
+
+## fileno
+
+```c++
+#include <unistd.h>
+
+FILE* fp = fopen("log.txt", "w");
+
+if (fp == NULL)
+    return -1;
+
+fprintf(fp, "hello world\n");
+
+fflush(fp);        // 用户态缓冲区 → 内核
+fsync(fileno(fp)); // 请求内核将文件数据同步到存储设备
+
+fclose(fp);
+```
+
+![image-20261217112331562](../picture/image-20261217112331562.png)
+
+```c
+#include <stdio.h>
+
+int main()
+{
+    printf("stdin : %d\n", fileno(stdin));
+    printf("stdout: %d\n", fileno(stdout));
+    printf("stderr: %d\n", fileno(stderr));
+
+    FILE* fp = fopen("log.txt", "w");
+
+    if (fp == NULL)
+        return -1;
+
+    printf("log.txt: %d\n", fileno(fp));
+
+    fclose(fp);
+
+    return 0;
+}
+```
+
+## **fdopen**
+
+![image-20261217112614534](../picture/image-20261217112614534.png)
+
+```c++
+#include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+int main()
+{
+    int fd = open("log.txt",
+                  O_WRONLY | O_CREAT | O_TRUNC,
+                  0644);
+
+    if (fd == -1)
+    {
+        perror("open");
+        return -1;
+    }
+
+    FILE* fp = fdopen(fd, "w");
+
+    if (fp == NULL)
+    {
+        perror("fdopen");
+        close(fd);
+        return -1;
+    }
+
+    fprintf(fp, "hello linux\n");
+
+    fclose(fp);
+
+    return 0;
+}
+```
+
