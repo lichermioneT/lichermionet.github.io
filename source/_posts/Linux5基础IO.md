@@ -3353,3 +3353,79 @@ int main()
 }
 ```
 
+# 系统接口
+
+```c
+// 只读
+int fd1 = open("log.txt", O_RDONLY);
+
+// 只写，不存在则创建，存在则清空
+int fd2 = open("log.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+// 追加写入
+int fd3 = open("log.txt", O_WRONLY | O_CREAT | O_APPEND, 0644);
+```
+
+| fopen  | open                            |
+| ------ | ------------------------------- |
+| `"r"`  | `O_RDONLY`                      |
+| `"r+"` | `O_RDWR`                        |
+| `"w"`  | `O_WRONLY | O_CREAT | O_TRUNC`  |
+| `"w+"` | `O_RDWR | O_CREAT | O_TRUNC`    |
+| `"a"`  | `O_WRONLY | O_CREAT | O_APPEND` |
+| `"a+"` | `O_RDWR | O_CREAT | O_APPEND`   |
+
+```c
+char buf[1024];
+
+ssize_t n = read(fd, buf, sizeof(buf) - 1);
+
+if (n > 0)
+{
+    buf[n] = '\0';
+    printf("%s\n", buf);
+}
+else if (n == 0)
+{
+    printf("文件读取结束\n");
+}
+else
+{
+    perror("read");
+}
+```
+
+```c
+const char* str = "hello linux\n";
+
+ssize_t n = write(fd, str, strlen(str));
+
+if (n == -1)
+{
+    perror("write");
+}
+```
+
+```c
+// 回到文件开头
+lseek(fd, 0, SEEK_SET);
+
+// 获取当前偏移量
+off_t pos = lseek(fd, 0, SEEK_CUR);
+
+// 向后移动两个字节
+lseek(fd, 2, SEEK_CUR);
+
+// 定位到最后一个字节
+lseek(fd, -1, SEEK_END);
+
+// 定位到文件末尾，并获取文件大小
+off_t size = lseek(fd, 0, SEEK_END);
+```
+
+
+
+
+
+
+
