@@ -1,6 +1,5 @@
 ---
 title: muduo网络库
-permalink: "posts/a09c61e3-5c3b-43ba-8578-dbfb7ff69bda/"
 date: 2026-12-25 00:04:41
 updated: 2026-12-25 00:04:41
 description: 
