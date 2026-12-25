@@ -56,7 +56,15 @@ namespace sockets
 
 **命名空间sockets的 6个转换函数。**
 
+## 总结
+
+**这里需要掌握的接口就是：host to big endpoint = htobe   **
+
+**这里需要掌握的接口就是：big endpoint to host = betoh   **
+
 # 2 InetAddress
+
+**头文件**
 
 ```c++
 #ifndef MUDUO_NET_INETADDRESS_H
@@ -144,6 +152,8 @@ namespace muduo
 #endif  // MUDUO_NET_INETADDRESS_H
 
 ```
+
+**源文件**
 
 ````c++
 #include "muduo/net/InetAddress.h"
@@ -287,5 +297,49 @@ void InetAddress::setScopeId(uint32_t scope_id)
     addr6_.sin6_scope_id = scope_id;
   }
 }
+````
+
+**ipv4**
+
+```c
+// 只存 32 位 IPv4 地址（网络字节序/大端序）
+struct in_addr 
+{
+    in_addr_t s_addr; // uint32_t
+};
+
+// 完整的 IPv4 套接字地址
+struct sockaddr_in 
+{
+    sa_family_t    sin_family; // AF_INET
+    in_port_t      sin_port;   // 16 位端口号（网络字节序，用 htons）
+    struct in_addr sin_addr;   // IPv4 地址
+    unsigned char  sin_zero[8]; // 填充字段，保持与 sockaddr 大小一致（通常置 0）
+};
+```
+
+**ipv6**
+
+````c
+// 只存 128 位 IPv6 地址（网络字节序/大端序）
+struct in6_addr 
+{
+    union 
+    {
+        uint8_t  __u6_addr8[16];
+        uint16_t __u6_addr16[8];
+        uint32_t __u6_addr32[4];
+    } __in6_u; // 实际代码中通常通过宏 s6_addr 访问
+};
+
+// 完整的 IPv6 套接字地址
+struct sockaddr_in6 
+{
+    sa_family_t     sin6_family;   // AF_INET6
+    in_port_t       sin6_port;     // 16 位端口号（网络字节序，用 htons）
+    uint32_t        sin6_flowinfo; // 流标签与流量类别（通常置 0）
+    struct in6_addr sin6_addr;     // IPv6 地址
+    uint32_t        sin6_scope_id; // 作用域 ID（如链路本地地址对应的网卡索引）
+};
 ````
 
