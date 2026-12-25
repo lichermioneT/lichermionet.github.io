@@ -49,7 +49,49 @@ int main(void)
 
 这里用 `INET_ADDRSTRLEN` 指定缓冲区大小。最长的 IPv4 字符串 `255.255.255.255` 占 15 个字符，加上末尾的 `\0`，一共需要 16 字节。
 
+## 通用地址
 
+**sockaddr**
+
+```c++
+struct sockaddr
+{
+    sa_family_t sa_family; // 地址族
+    char sa_data[14];      // 地址数据
+};
+```
+
+**sockaddr_in**
+
+```c++
+struct sockaddr_in
+{
+    sa_family_t sin_family; // IPv4 地址族
+    in_port_t sin_port;     // 端口号
+    struct in_addr sin_addr;// IPv4 地址
+    unsigned char sin_zero[8];
+};
+
+struct in_addr 
+{
+    in_addr_t s_addr; // 32 位 IPv4 地址（网络字节序）
+};
+```
+
+**sockaddr_in6**
+
+```c++
+struct sockaddr_in6
+{
+    sa_family_t sin6_family;   // IPv6 地址族
+    in_port_t sin6_port;       // 端口号
+    uint32_t sin6_flowinfo;    // 流信息
+    struct in6_addr sin6_addr; // IPv6 地址
+    uint32_t sin6_scope_id;    // 作用域 ID
+};
+```
+
+![image-20261225095540814](../picture/image-20261225095540814.png)
 
 
 
