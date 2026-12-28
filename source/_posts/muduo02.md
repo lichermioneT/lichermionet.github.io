@@ -345,7 +345,7 @@ struct sockaddr_in6
 
 
 
-# socketops
+# 3socketops
 
 ```c++
 namespace muduo
@@ -816,6 +816,275 @@ bool sockets::isSelfConnect(int sockfd)
   {
     return false;
   }
+}
+```
+
+# 4socket
+
+```c++
+// Copyright 2010, Shuo Chen.  All rights reserved.
+// http://code.google.com/p/muduo/
+//
+// Use of this source code is governed by a BSD-style license
+// that can be found in the License file.
+
+// Author: Shuo Chen (chenshuo at chenshuo dot com)
+//
+// This is an internal header file, you should not include this.
+
+#ifndef MUDUO_NET_SOCKET_H
+#define MUDUO_NET_SOCKET_H
+
+#include "muduo/base/noncopyable.h"
+
+struct tcp_info;
+
+namespace muduo
+{
+  namespace net
+  {
+    class InetAddress;
+    // 这个对象不能够进行拷贝和赋值。因为有文件描述符。
+    class Socket : noncopyable
+    {
+    public:
+      // 1.静止隐士类型转换
+      explicit Socket(int sockfd)
+        : sockfd_(sockfd)
+      { }
+
+      ~Socket();
+      // 返回文件描述符
+      int fd() const { return sockfd_; }
+
+      // 看看能不能得到文件描述符的对应TCP的信息
+      bool getTcpInfo(struct tcp_info*) const;
+
+      // 把信息信息格式化到buf里面
+      bool getTcpInfoString(char* buf, int len) const;
+
+      // sockfd_和 addr_进行绑定
+      void bindAddress(const InetAddress& localaddr);
+
+      // sockfd_进行监听
+      void listen();
+
+      // 接收新的链接
+      int accept(InetAddress* peeraddr);
+
+      // 应该是关闭文件描述
+      void shutdownWrite();
+
+      // 功能函数设置TCP的功能
+      // setsockopt函数的封装
+      void setTcpNoDelay(bool on);
+
+      void setReuseAddr(bool on);
+
+      void setReusePort(bool on);
+
+      void setKeepAlive(bool on);
+
+    private:
+      const int sockfd_;  // 文件描述符
+    };
+
+  }  // namespace net
+}  // namespace muduo
+
+#endif  // MUDUO_NET_SOCKET_H
+
+/*
+  主要是创建文件描述符那一套，然后就是功能函数设置一些功能
+  这里面复用了SocketsOps里面的一些接口
+*/
+
+/*
+struct tcp_info
+{
+    uint8_t tcpi_state;          // TCP连接状态
+    uint8_t tcpi_ca_state;       // 拥塞控制状态
+    uint8_t tcpi_retransmits;    // 当前连续超时重传计数
+    uint8_t tcpi_probes;         // 未得到响应的探测次数
+    uint8_t tcpi_backoff;        // 重传退避指数
+    uint8_t tcpi_options;        // TCP选项
+
+    uint8_t tcpi_snd_wscale : 4; // 发送窗口缩放因子
+    uint8_t tcpi_rcv_wscale : 4; // 接收窗口缩放因子
+
+    uint32_t tcpi_rto;           // 重传超时时间
+    uint32_t tcpi_ato;           // 延迟确认定时参数
+
+    uint32_t tcpi_snd_mss;       // 发送MSS
+    uint32_t tcpi_rcv_mss;       // 接收MSS
+
+    uint32_t tcpi_unacked;       // 尚未确认的数据段数
+    uint32_t tcpi_sacked;        // SACK已确认的数据段数
+    uint32_t tcpi_lost;          // 当前判定丢失的数据段数
+    uint32_t tcpi_retrans;       // 当前在途重传数据段数
+    uint32_t tcpi_fackets;       // FACK相关字段（历史字段）
+
+    uint32_t tcpi_last_data_sent; // 距离上次发送数据的时间
+    uint32_t tcpi_last_ack_sent;  // 历史字段
+    uint32_t tcpi_last_data_recv; // 距离上次接收数据的时间
+    uint32_t tcpi_last_ack_recv;  // 距离上次收到ACK的时间
+
+    uint32_t tcpi_pmtu;          // 路径MTU
+    uint32_t tcpi_rcv_ssthresh;  // 接收窗口相关阈值
+    uint32_t tcpi_rtt;           // 平滑往返时间
+    uint32_t tcpi_rttvar;        // RTT变化估计值
+
+    uint32_t tcpi_snd_ssthresh;  // 慢启动阈值
+    uint32_t tcpi_snd_cwnd;      // 发送拥塞窗口
+    uint32_t tcpi_advmss;        // 通告MSS
+    uint32_t tcpi_reordering;    // 乱序相关阈值
+
+    uint32_t tcpi_rcv_rtt;       // 接收端RTT估计
+    uint32_t tcpi_rcv_space;     // 接收缓冲区调节相关指标
+
+    uint32_t tcpi_total_retrans; // 累计重传数据段数
+};
+*/
+```
+
+```c++
+// Copyright 2010, Shuo Chen.  All rights reserved.
+// http://code.google.com/p/muduo/
+//
+// Use of this source code is governed by a BSD-style license
+// that can be found in the License file.
+
+// Author: Shuo Chen (chenshuo at chenshuo dot com)
+
+#include "muduo/net/Socket.h"
+
+#include "muduo/base/Logging.h"
+#include "muduo/net/InetAddress.h"
+#include "muduo/net/SocketsOps.h"
+
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <stdio.h>  // snprintf
+
+using namespace muduo;
+using namespace muduo::net;
+
+// 关闭文件描述符
+Socket::~Socket()
+{
+  sockets::close(sockfd_);
+}
+
+// 功能函数看看能不能获取tcpinfo的信息
+bool Socket::getTcpInfo(struct tcp_info* tcpi) const
+{
+  socklen_t len = sizeof(*tcpi);
+  memZero(tcpi, len);
+  return ::getsockopt(sockfd_, SOL_TCP, TCP_INFO, tcpi, &len) == 0;
+}
+
+// 
+bool Socket::getTcpInfoString(char* buf, int len) const
+{
+  // tcpi传出参数
+  struct tcp_info tcpi;
+  bool ok = getTcpInfo(&tcpi);
+
+  // tcpi的信息格式化到缓冲区里面去
+  if (ok)
+  {
+    snprintf(buf, len, "unrecovered=%u "
+             "rto=%u ato=%u snd_mss=%u rcv_mss=%u "
+             "lost=%u retrans=%u rtt=%u rttvar=%u "
+             "sshthresh=%u cwnd=%u total_retrans=%u",
+             tcpi.tcpi_retransmits,  // Number of unrecovered [RTO] timeouts
+             tcpi.tcpi_rto,          // Retransmit timeout in usec
+             tcpi.tcpi_ato,          // Predicted tick of soft clock in usec
+             tcpi.tcpi_snd_mss,
+             tcpi.tcpi_rcv_mss,
+             tcpi.tcpi_lost,         // Lost packets
+             tcpi.tcpi_retrans,      // Retransmitted packets out
+             tcpi.tcpi_rtt,          // Smoothed round trip time in usec
+             tcpi.tcpi_rttvar,       // Medium deviation
+             tcpi.tcpi_snd_ssthresh,
+             tcpi.tcpi_snd_cwnd,
+             tcpi.tcpi_total_retrans);  // Total retransmits for entire connection
+  }
+  return ok;
+}
+
+// 将网络文件描述符和套接字地址进行bind
+void Socket::bindAddress(const InetAddress& addr)
+{
+  sockets::bindOrDie(sockfd_, addr.getSockAddr());
+}
+
+// 让网络文件描述符进行监听 
+void Socket::listen()
+{
+  sockets::listenOrDie(sockfd_);
+}
+
+// 获取新链接
+int Socket::accept(InetAddress* peeraddr)
+{
+  struct sockaddr_in6 addr;
+  memZero(&addr, sizeof addr);
+  int connfd = sockets::accept(sockfd_, &addr);
+  if (connfd >= 0)
+  {
+    peeraddr->setSockAddrInet6(addr);
+  }
+  return connfd;
+}
+
+// TCP是全双工的：可读可写
+// 关闭写，继续可以读
+void Socket::shutdownWrite()
+{
+  sockets::shutdownWrite(sockfd_);
+}
+
+// 功能函数
+void Socket::setTcpNoDelay(bool on)
+{
+  int optval = on ? 1 : 0;
+  ::setsockopt(sockfd_, IPPROTO_TCP, TCP_NODELAY, &optval, static_cast<socklen_t>(sizeof optval));
+  // FIXME CHECK
+}
+
+// 设置端口复用
+void Socket::setReuseAddr(bool on)
+{
+  int optval = on ? 1 : 0;
+  ::setsockopt(sockfd_, SOL_SOCKET, SO_REUSEADDR, &optval, static_cast<socklen_t>(sizeof optval));
+  // FIXME CHECK
+}
+
+void Socket::setReusePort(bool on)
+{
+#ifdef SO_REUSEPORT
+  int optval = on ? 1 : 0;
+  int ret = ::setsockopt(sockfd_, SOL_SOCKET, SO_REUSEPORT,
+                         &optval, static_cast<socklen_t>(sizeof optval));
+  if (ret < 0 && on)
+  {
+    LOG_SYSERR << "SO_REUSEPORT failed.";
+  }
+#else
+  if (on)
+  {
+    LOG_ERROR << "SO_REUSEPORT is not supported.";
+  }
+#endif
+}
+
+// 功能函数
+void Socket::setKeepAlive(bool on)
+{
+  int optval = on ? 1 : 0;
+  ::setsockopt(sockfd_, SOL_SOCKET, SO_KEEPALIVE, &optval, static_cast<socklen_t>(sizeof optval));
+  // FIXME CHECK
 }
 ```
 
